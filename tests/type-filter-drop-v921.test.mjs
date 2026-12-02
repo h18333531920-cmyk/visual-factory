@@ -53,6 +53,7 @@ function loadCollapse(options = {}) {
       return options.cover || {cover: group[0] || previews[0], group: previews};
     },
     casePreviewAiTags: (id) => tagsById[id] || [],
+    caseProjectFixedSearchText: options.caseProjectFixedSearchText || (() => ''),
     isCaseProject: (s) => !!s && s.caseProject === true,
     caseMaterialLanguage: () => '',
   });
@@ -267,6 +268,7 @@ function loadSearchChain(options = {}) {
     isCaseProject: (s) => !!s && s.caseProject === true,
     caseMaterialsOf: () => previews,
     casePreviewAiTags: (id) => tagsById[id] || [],
+    caseProjectFixedSearchText: options.caseProjectFixedSearchText || (() => ''),
     casePreviewAiEffectTags: () => [],
     caseMaterialLanguage: () => '',
     selectedLibraryTagValues: options.selectedLibraryTagValues || (() => ['弹窗']),
@@ -302,8 +304,8 @@ test('v921 端到端：同样的链路里，kiki 真的在弹窗那张上时就�
 
 test('v921 版本号六处同步（index.html 5 处 + app.js 1 处）', () => {
   const indexSource = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.equal((indexSource.match(/\?v=20261027-gallery-upload-error-v963/g) || []).length, 5);
-  assert.match(source, /const TOOL_UI_VERSION = '20261027-gallery-upload-error-v963'/);
+  assert.equal((indexSource.match(/\?v=20261202-fixed-tag-expand-v964/g) || []).length, 5);
+  assert.match(source, /const TOOL_UI_VERSION = '20261202-fixed-tag-expand-v964'/);
 });
 
 test('v921 源码：这道闸在 collapseCaseProjectItems 里、且在「回落封面卡」之前；没选类别时不生效', () => {

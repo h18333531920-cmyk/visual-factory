@@ -978,7 +978,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261027-gallery-upload-error-v963';
+const TOOL_UI_VERSION = '20261202-fixed-tag-expand-v964';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -4681,10 +4681,25 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     return !!match && CASE_PREVIEW_AI_DYNAMIC_EXT.indexOf(match[1].toLowerCase()) >= 0;
   }
 
+  const CASE_PROJECT_FIXED_TAG_KEYS = ['tag1', 'country', 'activity', 'strategy', 'format', 'quantity'];
+
+  function caseProjectFixedSearchText(source) {
+    // 平台、国家、活动主题等是项目通用标签；搜索时每张物料都继承这些词。
+    // 元素标签不在此列，它仍然只按逐图 AI/人工标签命中。
+    const sel = caseChipSelectionOf(source);
+    const words = [];
+    CASE_PROJECT_FIXED_TAG_KEYS.forEach(function(key) {
+      caseTagSelValues(sel, key).forEach(function(value) {
+        words.push(value, LIBRARY_SEARCH_PINYIN[value], LIBRARY_SEARCH_EN_EXTRA[value], LIBRARY_LABELS_EN[value]);
+      });
+    });
+    return words.filter(Boolean).join(' ').toLowerCase();
+  }
+
   function caseProjectFixedTagsHtml(source) {
     const sel = caseChipSelectionOf(source);
     const chips = [];
-    ['tag1', 'country', 'activity', 'strategy', 'format', 'quantity'].forEach(function(key) {
+    CASE_PROJECT_FIXED_TAG_KEYS.forEach(function(key) {
       caseTagSelValues(sel, key).forEach(function(value) { chips.push({ key: key, value: value }); });
     });
     return chips.map(function(item) {
@@ -14233,11 +14248,11 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     const text = casePreviewAiTags(previewId).join(' ').toLowerCase();
     return !!text && tokens.every(function(token) { return text.includes(token); });
   }
-  // 物料级命中：只看「这一张物料自己」的可搜文本（物料类型 + 文件名 + 该图的逐图 AI 标签），
-  // 与项目级命中（项目名/国家/活动/整项目物料类型集合）区分开——搜索时它就是
+  // 物料级命中：看「这一张物料自己」的类型/文件名/逐图标签，再加项目通用标签
+  // （平台、国家、活动主题等）；项目名和项目级元素标签仍不继承。搜索时它就是
   // 「项目里哪几张物料要铺开显示」的判据。关键词按空白分词，词与词是 AND，
   // 必须在同一张物料里全部命中，不许跨图拼凑。没有关键词一律不算命中。
-  function caseMaterialMatchesQuery(item, query) {
+  function caseMaterialMatchesQuery(item, query, projectFixedText) {
     const preview = item && item.preview;
     if (!preview) return false;
     const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -14245,7 +14260,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     const text = [
       preview.material_type || '',
       preview.preview_filename || '',
-      casePreviewAiTags(preview.id).join(' ')
+      casePreviewAiTags(preview.id).join(' '),
+      projectFixedText || ''
     ].join(' ').toLowerCase();
     return !!text && tokens.every(function(token) { return text.includes(token); });
   }
@@ -14372,10 +14388,11 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       // 不再「一个项目一张代表图」——用户搜到的每一张都看得见。
       // v906：同款多语言版先配对，**同一组只出 1 张卡**（优先英文版那张），避免同款重复占位。
       if (query) {
+        const projectFixedText = caseProjectFixedSearchText(item.source);
         const hits = items.filter(function(candidate) {
           return candidate.source.id === item.source.id
             && passTypeFilter(candidate.preview)
-            && caseMaterialMatchesQuery(candidate, query);
+            && caseMaterialMatchesQuery(candidate, query, projectFixedText);
         });
         if (hits.length) {
           const hitItemByPreviewId = new Map();

@@ -24,7 +24,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, '..');
 const source = readFileSync(join(ROOT, 'app.js'), 'utf8');
 const indexSource = readFileSync(join(ROOT, 'index.html'), 'utf8');
-const VERSION = '20261027-gallery-upload-error-v963';
+const VERSION = '20261202-fixed-tag-expand-v964';
 
 function slice(start, end) {
   const from = source.indexOf(start);

@@ -43,6 +43,7 @@ function loadCollapse(options = {}) {
       return options.cover || null;
     },
     casePreviewAiTags: (id) => tagsById[id] || [],
+    caseProjectFixedSearchText: options.caseProjectFixedSearchText || (() => ''),
     isCaseProject: (s) => !!s && s.caseProject === true,
     caseMaterialLanguage: () => '',
   });
