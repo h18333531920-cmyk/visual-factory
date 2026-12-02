@@ -978,7 +978,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261202-fixed-tag-expand-v964';
+const TOOL_UI_VERSION = '20261202-library-firstpaint-v965';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -6774,28 +6774,41 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       // 先把上一次「改了但请求没落地」的补上，再拉素材：这样刷新后看到的就是最新值
       await flushPendingPreviewWrites();
       state.libraryDataPromise = (async () => {
-        await ensureCaseActivityOptions();
-        // 分类、收藏和素材清单彼此独立，并行读取可显著缩短线上首屏等待。
-        await Promise.all([
+        // 活动选项补缺与清单读取并行。多数时候无需补缺；真发生新增/迁移时再重读
+        // 一次选项，保证本轮上传/筛选拿到最新 ID。
+        const ensureActivities = ensureCaseActivityOptions();
+        // 分类、收藏、素材源与逐图标签彼此独立：让两页标签读取与源文件并行，
+        // 避免等源文件结束后才开始逐页读整张标签表。
+        const results = await Promise.all([
+          ensureActivities,
           loadLibraryOptions(),
           loadLibraryFavorites(),
           loadLibrarySources(),
+          loadAllPreviewAiTags(),
           // 物料清单是识别的唯一依据：进库时拉一次，团队改了清单立刻反映到标签行与识别
           refreshMaterialCatalogForCases()
         ]);
+        if (results[0]) await loadLibraryOptions();
         // source 到达后立即更新主分类及全部标签数字；预览图和书签封面
         // 可以继续在后台读取，不能让计数一直停留在初始的 0。
         refreshLibraryFilterCounts();
         await Promise.all([
           loadLibraryPreviews(),
-          loadLibraryBookmarkGroups(),
-          loadAllPreviewAiTags()
+          loadLibraryBookmarkGroups()
         ]);
         state.libraryDataLoaded = true;
       })();
       await state.libraryDataPromise;
-      // 英文界面：首次渲染前补齐标签英文名（只有新词才发请求；失败不影响任何显示）
-      try { await ensureTagTranslations(); } catch (_tagTranslateError) {}
+      // 中文界面可先用词表快照画素材，线上词表后台刷新后再重画；
+      // 英文界面仍等译名，避免标签先中文后英文闪变。
+      if (state.lang === 'en') {
+        try { await ensureTagTranslations(); } catch (_tagTranslateError) {}
+      } else {
+        hydrateTagVocabularySnapshot();
+        void ensureTagTranslations().then(function() {
+          if (state.libraryDataLoaded && (state.route === 'library' || state.route === 'home')) refreshLibraryLoadedUi();
+        }).catch(function() {});
+      }
       refreshLibraryLoadedUi();
     } catch (error) {
       if (!status) return;
@@ -7138,12 +7151,12 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // 却不显示、搜不到」就是这么来的。这里只补缺，绝不删改已有选项（历史数据可能还引用着）；
   // 并把非通用三项的历史行改型到 case_activity，躲开正式站旧版的删除逻辑。
   async function ensureCaseActivityOptions() {
-    if (!state.supabase) return;
+    if (!state.supabase) return false;
     const { data, error } = await state.supabase
       .from('vf_library_options')
       .select('id,name_zh,option_type')
       .in('option_type', ['activity', CASE_ACTIVITY_OPTION_TYPE]);
-    if (error) return;
+    if (error) return false;
     const legacyNames = new Set(CASE_ACTIVITY_LEGACY_NAMES);
     const toMigrate = (data || [])
       .filter(item => item.option_type === 'activity' && !legacyNames.has(String(item.name_zh)))
@@ -7158,10 +7171,11 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     const toInsert = values
       .map(function(name, index) { return { name: name, order: (index + 1) * 10 }; })
       .filter(item => !existingNames.has(item.name));
-    if (!toInsert.length) return;
+    if (!toInsert.length) return toMigrate.length > 0;
     await writeCaseActivityOptions(function(type) {
       return state.supabase.from('vf_library_options').insert(toInsert.map(item => ({ option_type: type, name_zh: item.name, name_en: LIBRARY_LABELS_EN[item.name] || item.name, sort_order: item.order })));
     });
+    return true;
   }
 
   async function loadLibraryOptions() {
@@ -7225,7 +7239,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     }
     const ids = state.librarySources.map(item => item.id);
     const previews = [];
-    for (const idBatch of chunkArray(ids, SUPABASE_IN_BATCH_SIZE)) {
+    const batches = await Promise.all(chunkArray(ids, SUPABASE_IN_BATCH_SIZE).map(async function(idBatch) {
+      const batchPreviews = [];
       // v866：接口单次最多回 1000 行，项目一多物料会被悄悄截断（弹窗显示「素材 13」其实有 40 张），
       // 追加物料后按单项目重拉才露出真实数量。改成按页拉全，页内加 id 做稳定排序防止翻页漏行/重行。
       let from = 0;
@@ -7239,11 +7254,13 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
           .range(from, from + LIBRARY_PREVIEW_PAGE_SIZE - 1));
         if (error) throw translateCaseSchemaError(error);
         const rows = data || [];
-        previews.push(...rows);
+        batchPreviews.push(...rows);
         if (rows.length < LIBRARY_PREVIEW_PAGE_SIZE) break;
         from += LIBRARY_PREVIEW_PAGE_SIZE;
       }
-    }
+      return batchPreviews;
+    }));
+    batches.forEach(function(rows) { previews.push(...rows); });
     // 字体本身没有位图预览时，也要在素材库中生成一个虚拟卡片预览。
     // 这样旧字体资产和新上传字体都能以字体卡片的方式出现。
     const previewedSourceIds = new Set(previews.map(item => item.source_file_id));

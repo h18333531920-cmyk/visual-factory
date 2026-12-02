@@ -127,3 +127,40 @@ test('行为：不足一页时只拉一次就停（不空转）', async () => {
   assert.equal(state.libraryPreviews.length, 13);
   assert.equal(calls, 1, '13 张不满一页，只发一次请求');
 });
+
+test('行为：不同 source 批次并行启动，页内仍稳定翻页', async () => {
+  const seen = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let secondStarted;
+  const bothStarted = new Promise(resolve => { secondStarted = resolve; });
+  const state = {
+    supabase: {from: () => {
+      let ids = [];
+      return {
+        select() {return this;},
+        in(_field, values) {ids = values; return this;},
+        order() {return this;},
+        range() {return this;},
+        then(resolve) {
+          seen.push(ids[0]);
+          if (seen.length === 2) secondStarted();
+          gate.then(() => resolve({data: [{id: 'preview-' + ids[0], source_file_id: ids[0], sort_order: 10}], error: null}));
+        },
+      };
+    }},
+    librarySources: Array.from({length: 201}, (_, i) => ({id: 'source-' + i, tags: []})),
+    libraryPreviews: [], libraryItems: [],
+  };
+  const load = loadLoadLibraryPreviews()(
+    state, (items, size) => Array.from({length: Math.ceil(items.length / size)}, (_, i) => items.slice(i * size, (i + 1) * size)),
+    200, 1000, async runQuery => runQuery(false), () => 'id,source_file_id', e => e, () => [], [], () => ''
+  );
+  const loading = load();
+  await Promise.race([bothStarted, new Promise(resolve => setTimeout(resolve, 1000))]);
+  const startedBeforeRelease = seen.length;
+  release();
+  await loading;
+  assert.equal(startedBeforeRelease, 2, '第二批不能等第一批完成才发起');
+  assert.equal(state.libraryPreviews.length, 2);
+});

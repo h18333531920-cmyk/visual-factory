@@ -25,8 +25,8 @@ test('种子逻辑只补缺：不再删除选项、不再清空 activity_id', ()
   assert.doesNotMatch(body, /\.delete\(/, '不得删除已有选项');
   assert.doesNotMatch(body, /activity_id: null/, '不得把已有引用的 activity_id 置空');
   assert.doesNotMatch(appSource, /seedActivityTypes/, '旧的破坏性种子必须移除');
-  assert.match(appSource, /await ensureCaseActivityOptions\(\);\s*\n\s*\/\/ 分类、收藏和素材清单/,
-    '必须在 loadLibraryOptions 之前补选项，否则首屏 state.libraryOptions 仍缺行');
+  assert.match(appSource, /const ensureActivities = ensureCaseActivityOptions\(\);[\s\S]*?loadLibraryOptions\(\)[\s\S]*?if \(results\[0\]\) await loadLibraryOptions\(\);/,
+    '补选项可并行，但真有新增或迁移时首屏必须重读最新选项');
 });
 
 test('补的正是标签面板那套取值，name_en 走白名单映射', () => {
