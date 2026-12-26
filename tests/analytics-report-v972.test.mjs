@@ -50,6 +50,30 @@ test('report refuses writes, non-admin or inactive accounts and invalid archive 
   role='admin';status='disabled';assert.equal((await call('GET',true)).status,403);assert.equal(reads,0);
   status='active';const rejected=await call('GET',true);
   assert.equal(rejected.status,502);assert.equal(reads,1);assert.equal(rejected.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await rejected.json(),{error:'年报版本不匹配'});
+});
+test('annual report fetch rejects redirects manually without following a second request',async()=>{
+  const source=readFileSync(new URL('../functions/api/analytics-report.js',import.meta.url),'utf8');
+  assert.match(source,/redirect:'manual'/);
+  assert.doesNotMatch(source,/redirect\s*:\s*['"]error['"]/);
+  const uid='11111111-1111-4111-8111-111111111111';
+  const root='https://asset-gallery-test.visual-factory.pages.dev/api/analytics-report';
+  const env={SUPABASE_URL:'https://db.example.invalid',SUPABASE_SERVICE_ROLE_KEY:'fixture',
+    VF_ACCESS_DB:{prepare(sql){return {bind(){return this},first:async()=>sql.includes('FROM vf_accounts')?{role:'admin',status:'active'}:{configured:true}}}}};
+  const calls=[];
+  const response=await handleAnalyticsReport(new Request(root,{headers:{Authorization:'Bearer token'}}),env,async(url,init)=>{
+    calls.push({url,init});
+    if(url.endsWith('/auth/v1/user'))return Response.json({id:uid});
+    return new Response(null,{status:302,headers:{location:'https://db.example.invalid/storage/v1/object/authenticated/vf-projects/analytics-reports/followed.json'}});
+  });
+  const storage=calls.filter(call=>call.url.includes('/storage/v1/'));
+  assert.equal(storage.length,1);
+  assert.equal(storage[0].init.redirect,'manual');
+  assert.equal(calls.length,2);
+  assert.equal(calls.some(call=>call.url.includes('followed.json')),false);
+  assert.equal(response.status,503);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await response.json(),{error:'暂时无法读取年报'});
 });
 test('annual markup labels scope in both languages and refuses missing metrics',()=>{
  const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');

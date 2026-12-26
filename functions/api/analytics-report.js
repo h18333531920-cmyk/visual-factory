@@ -54,9 +54,9 @@ export async function handleAnalyticsReport(request, env, fetcher = fetch) {
     requireMaintenance(ctx);
     const {url,key} = configFor(env);
     const source = await fetcher(url + '/storage/v1/object/authenticated/vf-projects/analytics-reports/' + digest + '.json', {
-      headers: { apikey:key, Authorization:'Bearer ' + key }, redirect:'error', signal:AbortSignal.timeout(10000)
+      headers: { apikey:key, Authorization:'Bearer ' + key }, redirect:'manual', signal:AbortSignal.timeout(10000)
     });
-    if (!source.ok) throw fail('暂时无法读取年报', 503);
+    if (source.status !== 200) throw fail('暂时无法读取年报', 503);
     const bytes = await source.arrayBuffer();
     const sum = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)), b=>b.toString(16).padStart(2,'0')).join('');
     if (sum !== digest) throw fail('年报版本不匹配',502);
