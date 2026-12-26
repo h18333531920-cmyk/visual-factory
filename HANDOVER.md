@@ -13,15 +13,15 @@
 
 **新接手先读 `AGENTS.md` 和本节，再看 §11 开头的当前验收记录。** 文件地图见 §3，素材与搜索见 §7.1，部署与已知坑见 §8、§10。§11 后面的历次交接和 §14 的旧测试数字都是带日期的记录。版本以线上实际脚本和 Git 为准。
 
-**v973 已发测试站。** 管理员在数据看板可切换年度业务统计和日常记录。正式站仍为 v960。两站共用素材库，账号权限库分开。§7.8 解释搜索和标签关联，§11 记录本轮验证与限制。
+**正式站与测试站已同步至 v973。** 两站使用同一业务提交 `86ee661` 和预构建产物，账号权限库独立，素材库共用。生产核验及回退目标见 §11 首条。搜索改进仍待后续迭代。
 
 | 项目 | 当前值 | 依据 |
 |---|---|---|
 | 正式站 | `https://gccdesign.app`（Cloudflare Pages 项目 `visual-factory`） | 实测 |
-| 正式站当前部署 | [gccdesign.app](https://gccdesign.app/) · **v960** · `20261019-upload-response-v960`，业务提交 `9769985`，发布提交 `b16e184`，[Actions 39266718667](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/39266718667) 于 10 月 19 日成功 | 12 月 26 日核对首页与主脚本，Cloudflare 部署 UUID 未回读 |
-| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v973 的改动 | 测试站发布后重新核对过正式站脚本 |
+| 正式站当前部署 | [gccdesign.app](https://gccdesign.app/?cb=20261226-analytics-audit-v973#library) · **v973** · 业务 `86ee661`，一次性发布 `df466e5`，[Actions 51960411756](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51960411756) | Cloudflare `ef34c456-6aef-4a48-9d5e-dd756435bc03`，作业 `160652147450` 北京时间 2026-12-26 22:21:53 成功 |
+| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261226-analytics-audit-v973'` | 正式域名首页、主脚本、样式、账号脚本逐字节与测试站及 `86ee661` 一致。2026-12-26 |
 | 测试站 | [打开数据看板](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-analytics-audit-v973&report=2026#analytics) · **v973** · `20261226-analytics-audit-v973` · `86ee661` · [Actions 51948232960](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51948232960) | 部署作业 `160613980512` 于北京时间 2026-12-26 20:33:14 成功。未取 Cloudflare 部署 UUID。|
-| 健康检查 | `https://gccdesign.app/api/health` → `ready/aiReady/openaiReady/lk888Ready/volcImageReady/volcOutpaintReady` 全 `true`。**实测延迟 1.7–2.9 秒**（Pages Function 冷启动 + 上游调用是这个项目的基线，"点一下要等几秒"多半来在这） | 实测 2026-10-14 |
+| 健康检查 | 正式站 `/api/health` 的 ready、aiReady、openaiReady、lk888Ready、volcImageReady、volcOutpaintReady 全部为 true。测试站 lk888Ready 为 false，与本次发布前相同 | 2026-12-26 实测配置状态，未请求付费生图 |
 | 代码仓库 | `https://github.com/h18333531920-cmyk/visual-factory`（**public**） | 实测 |
 | git `main` | 本地和远端均为 `3a8ad0f`（v481，2026-08-27），不能用作开发或发布基线 | 本地 Git + `git ls-remote origin`，2026-12-26 |
 | 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v973**（`86ee661`，已推送），前版 `af7e507` | 2026-12-26，分支名中的 v871 是历史名称 |
@@ -441,6 +441,16 @@ git status --short && git log --oneline -3 && git rev-parse --abbrev-ref HEAD
 ---
 
 ## 11. 待办与未决事项
+
+### 2026-12-26 · v973 正式站发布
+
+- **授权与发布**　用户明确要求将当前测试版发布到正式版，搜索后续再优化。业务提交 `86ee661834bcd26603a94dee5061483cc63a9bf0`，标识 `20261226-analytics-audit-v973`。本机 Wrangler 登录失效，使用独立的 `release-v973-86ee661` 分支一次性发布，触发提交 `df466e5`。该任务限定分支首次创建和首次运行，checkout 固定为已验收的提交。执行 `npx --yes wrangler@4.60.0 pages deploy dist --project-name visual-factory --branch main`。GitHub 的 main 仍为 `3a8ad0f`，测试分支仍为 `86ee661`，原有工作流和配置未改。
+- **追踪**　[Actions 51960411756](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51960411756/job/160652147450) 于北京时间 2026-12-26 22:21:53 完成。[生产部署](https://ef34c456.visual-factory.pages.dev/) `ef34c456-6aef-4a48-9d5e-dd756435bc03`。上一个[生产部署](https://c3f71329.visual-factory.pages.dev/) `c3f71329-d5a5-4eaa-a8fd-2ff65674b8ff` 为 v960，业务 `9769985`，发布 `b16e184`。两个部署各自的首页都已与对应构建核对。回退须另获当次明确授权。
+- **内容**　覆盖 v961–v973 的图库上传处理、素材库渐进载入、分账号缓存、首屏预览和图片优先级、检索与逐图标签修复、年度数据看板。没有另加搜索改动，未引入向量实验，未执行数据库迁移或素材写入。
+- **核对**　Node 20 源码、产物、983 项测试通过。隔离重建只出现 Finder 元数据差异及未跟踪的 dist/functions/api/tag-translate.js，沿用测试站已发布的同一份受跟踪 dist 和根目录 functions。正式域名主页及三项主要资源和该提交一致。年度看板与素材库接口匿名均返回 401。管理员只读核对生产账号范围、年度数据及完整预览清单，清单无截断，年报与验收数据一致。
+- **首次载入与限制**　加速包有时在 1200 毫秒内未完成签名，页面按原流程另取图片地址。复测有两次返回完整 48 个地址，首屏图片范围请求成功。按页面同源条件检查备用签名路径，两张 PNG 均完整返回 HTTP 200。没有在正式站实际上传、调用生图或改动历史记录。
+
+
 
 ### 2026-12-26 · v973 年度看板与事件核查
 
