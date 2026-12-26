@@ -17,7 +17,12 @@
   const tokenStorage=()=>isolated()?sessionStorage:localStorage;
   const tokenKey=()=>isolated()?'vf_isolated_access_token':'vf_access_token';
   const getToken=()=>tokenStorage().getItem(tokenKey())||'';
-  const saveToken=value=>value?tokenStorage().setItem(tokenKey(),value):tokenStorage().removeItem(tokenKey());
+  let initialAccess = null;
+  const saveToken = value => {
+    if (initialAccess && value !== initialAccess.token) initialAccess = null;
+    if (value) tokenStorage().setItem(tokenKey(),value);
+    else tokenStorage().removeItem(tokenKey());
+  };
   const authOptions=()=>isolated()?{storage:sessionStorage,storageKey:sessionStorage.getItem('vf_isolated_storage_key'),persistSession:true,detectSessionInUrl:false}:{};
   const label = product => ({diy:'DIY 静态',icons:'制作金刚',all:'全部功能'}[product] || '未开通');
   const options = selected => ['diy','icons','all'].map(p=>`<option value="${p}" ${p===selected?'selected':''}>${label(p)}</option>`).join('');
@@ -26,10 +31,37 @@
     const response = await nativeFetch(path,{method:body===undefined?'GET':'POST',headers:{...authHeaders(),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(30000)});
     const data=await response.json(); if(!response.ok)throw Object.assign(new Error(data.error||data.message||'请求失败'),{status:response.status}); return data;
   }
+  // 在主脚本下载时发起本次页面的在线校验。会话还原后才能接收结果，绝不从磁盘恢复角色。
+  function beginInitialAccess() {
+    if (!enabled || !['#library','#home',''].includes(location.hash)) return;
+    const params = new URLSearchParams(location.search);
+    if (params.get('vfBaseline') === '1' || params.get('vfLegacy') === '1') return;
+    const token = getToken();
+    if (!token || token.startsWith('vfem.')) return;
+    const pending = call('/api/account-access').then(data => ({data}), error => ({error}));
+    initialAccess = { token, pending, started: Date.now() };
+  }
+  try { beginInitialAccess(); } catch (_) { /* 存储不可用时仍按正常流程验证。 */ }
+
+  async function readAccess() {
+    const first = initialAccess;
+    initialAccess = null;
+    const token = getToken();
+    let data;
+    if (first && first.token === token && !maintenanceToken && Date.now() - first.started < 10000) {
+      const result = await first.pending;
+      if (result.error) throw result.error;
+      data = result.data;
+    } else {
+      data = await call('/api/account-access');
+    }
+    if (token !== getToken()) throw new Error('账号已切换，请重新加载');
+    return data;
+  }
   async function refresh() {
     if(!enabled)return null;
     if(refreshPromise)return refreshPromise;
-    refreshPromise=call('/api/account-access').then(data=>{const old=access;access=data;if(!data.maintenance){maintenanceToken='';maintenanceUntil=0;}if(old&&(JSON.stringify(old.features)!==JSON.stringify(data.features)||old.product!==data.product||old.status!==data.status||old.maintenance!==data.maintenance))hooks.changed?.(data);return data;}).finally(()=>{refreshPromise=null;});
+    refreshPromise=readAccess().then(data=>{const old=access;access=data;if(!data.maintenance){maintenanceToken='';maintenanceUntil=0;}if(old&&(JSON.stringify(old.features)!==JSON.stringify(data.features)||old.product!==data.product||old.status!==data.status||old.maintenance!==data.maintenance))hooks.changed?.(data);return data;}).finally(()=>{refreshPromise=null;});
     return refreshPromise;
   }
   const developerView=()=>document.documentElement.dataset.vfMode==='developer';

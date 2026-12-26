@@ -2,11 +2,7 @@
   // 案例库上传样式随 app.js 注入：部分浏览器把 styles.css 连版本参数一起死缓存，
   // HTML/JS 每次都更新而 CSS 永远不更新，这些规则必须与 JS 同源。
   (function injectCaseStyles() {
-    const cssLink = document.querySelector('link[href*="styles.css"]');
-    if (cssLink && !cssLink.dataset.busted) {
-      cssLink.dataset.busted = '1';
-      cssLink.href = cssLink.href.split('?')[0] + '?cb=' + Date.now();
-    }
+    // index.html 已按版本引用样式表，避免每次打开再下载一次同一份 CSS。
     if (document.getElementById('case-upload-styles')) return;
     const style = document.createElement('style');
     style.id = 'case-upload-styles';
@@ -978,7 +974,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261226-library-boost-v967';
+const TOOL_UI_VERSION = '20261226-library-faststart-v968';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -1339,23 +1335,47 @@ let chartLibraryPromise = null;
       if (!match) return '';
       try { return decodeURIComponent(match[1]); } catch (_error) { return match[1]; }
     };
-    return { enabled: param('vfPerf') === '1', legacy: param('vfLegacy') === '1' };
+    return { enabled: param('vfPerf') === '1', legacy: param('vfLegacy') === '1', baseline: param('vfBaseline') === '1' };
   })();
   const libraryPerfState = {
     marks: {},
     cache: { hit: false, ageMs: 0, sources: 0, previews: 0 },
     counts: { aggregateRequests: 0, mergedRequests: 0, aggregateFallbacks: 0, incrementalUpdates: 0, cacheWrites: 0, manifestChangedSources: 0, previewRowsRefetched: 0 },
-    backend: { authMs: null, dataMs: null }
+    backend: { authMs: null, dataMs: null },
+    // v968：阶段耗时（仅真实测量；未发生 / 未完成保持 null，面板显示 —）
+    stages: { appInit: null, sessionRestore: null, onlineAuth: null, signing: null, firstScreenImage: null }
   };
   function libraryPerfEnabled() { return LIBRARY_PERF_FLAGS.enabled === true; }
   function libraryPerfLegacyMode() { return LIBRARY_PERF_FLAGS.legacy === true; }
+  // ?vfBaseline=1：仅关闭 v968 新增的并行预取与首屏图片优化（供与 v967 对比）；vfLegacy 含义不变
+  function libraryPerfBaselineMode() { return LIBRARY_PERF_FLAGS.baseline === true; }
   function libraryPerfNow() {
     return (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') ? performance.now() : Date.now();
   }
   function libraryPerfMark(name) {
     if (!libraryPerfEnabled() || !name) return;
     if (libraryPerfState.marks[name] !== undefined) return;
-    libraryPerfState.marks[name] = libraryPerfNow();
+    const measuredAt = libraryPerfNow();
+    libraryPerfState.marks[name] = measuredAt;
+    // 首屏图片阶段：卡片 DOM 已出 → 第一张真实卡图加载成功（实际成功事件才计，不提前伪造）
+    if (name === 'firstImage' && libraryPerfState.marks.cards !== undefined && libraryPerfState.stages.firstScreenImage === null) {
+      libraryPerfStage('firstScreenImage', Math.max(0, measuredAt - libraryPerfState.marks.cards));
+    }
+    libraryPerfRenderPanel();
+  }
+  function libraryPerfStage(name, ms) {
+    if (!name || !Object.prototype.hasOwnProperty.call(libraryPerfState.stages, name)) return;
+    if (libraryPerfState.stages[name] !== null) return; // 首次真实测量，不覆盖
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value < 0) return;
+    libraryPerfState.stages[name] = value;
+    libraryPerfRenderPanel();
+  }
+  function libraryPerfStageAdd(name, ms) {
+    if (name !== 'signing') { libraryPerfStage(name, ms); return; }
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value < 0) return;
+    libraryPerfState.stages.signing = Number(libraryPerfState.stages.signing || 0) + value;
     libraryPerfRenderPanel();
   }
   function libraryPerfCount(key, delta) {
@@ -1383,8 +1403,9 @@ let chartLibraryPromise = null;
   }
   function libraryPerfPanelText() {
     const marks = libraryPerfState.marks;
+    const stages = libraryPerfState.stages || {};
     const fmt = function(value) {
-      return value === undefined ? '—' : (Math.round(value * 10) / 10) + ' ms';
+      return value === undefined || value === null ? '—' : (Math.round(value * 10) / 10) + ' ms';
     };
     const cache = libraryPerfState.cache;
     const counts = libraryPerfState.counts;
@@ -1412,7 +1433,13 @@ let chartLibraryPromise = null;
       '完整预览重读    ' + (counts.previewRowsRefetched || 0) + ' 条',
       '增量更新        ' + (counts.incrementalUpdates || 0) + ' 项',
       '后端鉴权        ' + (libraryPerfState.backend.authMs === null ? '—' : libraryPerfState.backend.authMs + ' ms'),
-      '后端数据查询    ' + (libraryPerfState.backend.dataMs === null ? '—' : libraryPerfState.backend.dataMs + ' ms')
+      '后端数据查询    ' + (libraryPerfState.backend.dataMs === null ? '—' : libraryPerfState.backend.dataMs + ' ms'),
+      '应用初始化      ' + fmt(stages.appInit),
+      '会话恢复        ' + fmt(stages.sessionRestore),
+      '在线权限等待    ' + fmt(stages.onlineAuth),
+      '列表预取        ' + (marks.prefetchUsed !== undefined ? '已复用' : '未复用'),
+      '签名耗时（累计）' + fmt(stages.signing),
+      '首屏图片阶段    ' + fmt(stages.firstScreenImage)
     ];
     return lines.join('\n');
   }
@@ -1447,6 +1474,7 @@ let chartLibraryPromise = null;
       cache: Object.assign({}, libraryPerfState.cache),
       counts: Object.assign({}, libraryPerfState.counts),
       backend: Object.assign({}, libraryPerfState.backend),
+      stages: Object.assign({}, libraryPerfState.stages),
       text: libraryPerfPanelText()
     };
   }
@@ -1491,7 +1519,9 @@ let chartLibraryPromise = null;
   const libraryThumbnailBackfillQueue = [];
   let libraryThumbnailBackfillActive = false;
   let libraryThumbnailBackfillTimer = 0;
-  let libraryInfiniteScrollTarget = null;
+  // v968：无限滚动监听绑定状态（窗口与内层容器都可能成为真实滚动容器）
+  let libraryInfiniteScrollBoundContent = null;
+  let libraryInfiniteScrollWindowBound = false;
   let libraryInfiniteScrollFrame = 0;
   let librarySearchDebounceTimer = 0;
   let languageToggleInProgress = false;
@@ -1540,6 +1570,7 @@ let chartLibraryPromise = null;
   }
 
   function init() {
+    const initPerfStartedAt = typeof libraryPerfNow === 'function' ? libraryPerfNow() : 0;
     cacheEls();
     if (typeof libraryPerfInit === 'function') libraryPerfInit();
     bindEvents();
@@ -1582,6 +1613,10 @@ let chartLibraryPromise = null;
     });
     patchAccountPanelForTeamRoster();
     restoreSession().catch(error => { showLogin(); showLoginMessage(error.message || (state.lang === 'zh' ? "登录暂时不可用，请刷新重试" : "Login is temporarily unavailable. Please refresh and retry."), true); });
+    // v968：应用初始化阶段（DOMContentLoaded 后的同步初始化，直到发起会话恢复）
+    if (typeof libraryPerfStage === 'function' && typeof libraryPerfNow === 'function') {
+      libraryPerfStage('appInit', libraryPerfNow() - initPerfStartedAt);
+    }
   }
 
   function cacheEls() {
@@ -1774,6 +1809,7 @@ let chartLibraryPromise = null;
   }
 
   async function restoreSession() {
+    const restorePerfStartedAt = typeof libraryPerfNow === 'function' ? libraryPerfNow() : 0;
     const savedToken = (window.VFAccountAccess?.getToken() || '');
     if (isEmergencyToken(savedToken)) {
       const restored = await restoreEmergencySession(savedToken);
@@ -1800,9 +1836,18 @@ let chartLibraryPromise = null;
     const { data } = await state.supabase.auth.getSession();
     state.session = data.session;
     syncAccessToken();
+    // v968：会话恢复阶段（getSession 完成，包括本地会话读取 / token 刷新）
+    if (typeof libraryPerfStage === 'function' && typeof libraryPerfNow === 'function') {
+      libraryPerfStage('sessionRestore', libraryPerfNow() - restorePerfStartedAt);
+    }
     if (!state.session) {
       showLogin();
       return;
+    }
+    // v968：恢复有效会话后，在 #library/#home 把只读主聚合请求与在线账号校验并行发出
+    // （仅同一用户/有效令牌/权限上下文预取一次；结果只放内存，界面仍等权限校验通过后才用）
+    if (initialRoute === 'library' || initialRoute === 'home') {
+      if (typeof startLibraryBootstrapPrefetch === 'function') void startLibraryBootstrapPrefetch(initialRoute);
     }
     if (initialRoute === 'static' && !window.VFAccountAccess?.enabled) {
       // The profile query is a separate network round-trip and is not required to
@@ -1866,6 +1911,7 @@ let chartLibraryPromise = null;
   async function handleLogin(event) {
     event.preventDefault();
     showLoginMessage('');
+    if (typeof clearLibraryBootstrapPrefetch === 'function') clearLibraryBootstrapPrefetch();
     const email = els.loginEmail.value.trim();
     const password = els.loginPassword.value;
     if (!state.supabase) {
@@ -1957,7 +2003,13 @@ let chartLibraryPromise = null;
     if (window.VFAccountAccess?.enabled) {
       const accessStartedAt = typeof libraryPerfNow === 'function' ? libraryPerfNow() : 0;
       const accountAccess = await window.VFAccountAccess.refresh();
-      if (typeof libraryPerfBackend === 'function') libraryPerfBackend('authMs', (typeof libraryPerfNow === 'function' ? libraryPerfNow() : 0) - accessStartedAt, false);
+      if (!state.session?.user?.id || accountAccess.userId !== state.session.user.id) {
+        window.VFAccountAccess.clear();
+        throw new Error(state.lang === 'zh' ? '账号已切换，请重新登录。' : 'Account changed. Please sign in again.');
+      }
+      const accessElapsed = (typeof libraryPerfNow === 'function' ? libraryPerfNow() : 0) - accessStartedAt;
+      if (typeof libraryPerfBackend === 'function') libraryPerfBackend('authMs', accessElapsed, false);
+      if (typeof libraryPerfStage === 'function') libraryPerfStage('onlineAuth', accessElapsed);
       if (!window.VFAccountAccess.maintenance()) { state.interfaceMode = 'user'; state.uiRestricted = true; syncInterfaceModeControl(); }
       else if (accountAccess.role === 'admin') {
         // 管理员账号：悬浮球常驻，且默认直接进入开发者模式
@@ -2058,6 +2110,8 @@ let chartLibraryPromise = null;
   }
 
   function showLogin() {
+    // v968：回到登录页时丢掉任何未消费的聚合预取（未授权数据不保留、不展示）
+    if (typeof clearLibraryBootstrapPrefetch === 'function') clearLibraryBootstrapPrefetch();
     els.loginView.classList.remove('is-session-checking');
     els.loginView.hidden = false;
     els.appShell.hidden = true;
@@ -7281,6 +7335,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     libraryUnavailableThumbnailPaths.clear();
     // v967：退出 / 换号清掉会话里的签名 URL 缓存（已按用户隔离，再清一次防止跨用户复用）
     if (typeof clearLibrarySignedUrlCacheForSession === 'function') clearLibrarySignedUrlCacheForSession();
+    // v968：主聚合预取只属于当次已验证的用户/令牌，退出或换号立即作废
+    if (typeof clearLibraryBootstrapPrefetch === 'function') clearLibraryBootstrapPrefetch();
   }
 
   // ── v967：本地持久化缓存（按环境 + 账号 + 权限修订隔离）────────────────────
@@ -7625,11 +7681,75 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     });
   }
 
-  async function loadLibraryBootstrapAggregate(stillCurrent) {
+  // ── v968：已登录首屏主聚合预取（与在线账号校验并行；同一用户/有效令牌/权限上下文只预取一次）──
+  // 预取结果只放内存（绝不写 localStorage 或列表缓存）；界面仍等 VFAccountAccess 在线权限校验通过后
+  // 才在 loadLibraryBootstrapAggregate 里一次性消费。换号 / 令牌变 / 权限上下文变 / 过期 / 失败 /
+  // 退出都会立即作废，随后走 v967 的正常聚合或旧版回退。
+  const LIBRARY_BOOTSTRAP_PREFETCH_MAX_AGE_MS = 60000;
+  const libraryBootstrapPrefetch = {
+    key: '', permissions: '', userId: '', token: '', status: 'idle', promise: null, result: null, createdAt: 0
+  };
+  let libraryBootstrapPrefetchSerial = 0;
+  // 记录已经预取过的「同一用户 + 同一有效令牌 + 同一权限上下文」，消费/失败后同上下文也不再重发
+  const prefetchedLibrarySessions = new WeakSet();
+
+  function libraryPrefetchPermissionFingerprint(access) {
+    if (!access || typeof access !== 'object') return '';
+    const features = Array.isArray(access.features) ? access.features.map(String).sort().join(',') : '';
+    return [
+      String(access.environment || ''),
+      String(access.revision || ''),
+      String(access.role || ''),
+      features,
+      access.maintenance ? 'm1' : 'm0'
+    ].join('|');
+  }
+
+  function libraryBootstrapPrefetchContext() {
+    if (state.localPreview || state.emergencyMode) return null;
+    if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return null;
+    const session = state.session || {};
+    const userId = String(session.user?.id || '');
+    const token = String(session.access_token || '');
+    if (!userId || !token) return null;
+    if (session.expires_at && Number(session.expires_at) * 1000 <= Date.now() + 1000) return null;
+    const access = window.VFAccountAccess;
+    if (typeof access.getToken === 'function' && String(access.getToken() || '') !== token) return null;
+    const headers = typeof access.headers === 'function' ? access.headers() : {};
+    const maintenance = String(headers['X-VF-Maintenance'] || headers['x-vf-maintenance'] || '');
+    const snapshot = typeof access.snapshot === 'function' ? access.snapshot() : null;
+    const permissions = libraryPrefetchPermissionFingerprint(snapshot);
+    return {
+      userId: userId,
+      token: token,
+      maintenance: maintenance,
+      headers: headers,
+      permissions: permissions,
+      // key 只表「用户 + 令牌 + 维护上下文」；权限指纹另存：首次加载时快照尚不存在（为空），
+      // 在线权限校验完成后快照出现不应把刚预取的数据误判作废。
+      key: [userId, token, maintenance].join('|')
+    };
+  }
+
+  function clearLibraryBootstrapPrefetch() {
+    libraryBootstrapPrefetchSerial += 1;
+    libraryBootstrapPrefetch.key = '';
+    libraryBootstrapPrefetch.permissions = '';
+    libraryBootstrapPrefetch.userId = '';
+    libraryBootstrapPrefetch.token = '';
+    libraryBootstrapPrefetch.status = 'idle';
+    libraryBootstrapPrefetch.promise = null;
+    libraryBootstrapPrefetch.result = null;
+    libraryBootstrapPrefetch.createdAt = 0;
+  }
+
+  async function fetchLibraryBootstrapAggregateRequest(stillCurrent, prefetchContext) {
     if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return { ok: false, skipped: true };
     if (libraryLegacyModeActive()) return { ok: false, skipped: true };
     try {
-      const headers = typeof window.VFAccountAccess.headers === 'function' ? window.VFAccountAccess.headers() : {};
+      const headers = prefetchContext && prefetchContext.headers
+        ? prefetchContext.headers
+        : (typeof window.VFAccountAccess.headers === 'function' ? window.VFAccountAccess.headers() : {});
       // 默认只取四项列表聚合（绝不带清单）：聚合一成功就先用缓存预览出首卡
       const init = { headers: headers, credentials: 'same-origin', cache: 'no-store' };
       if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
@@ -7654,22 +7774,137 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         if (missingField) return { ok: false, missingSourceFields: true };
       }
       if (typeof stillCurrent === 'function' && !stillCurrent()) return { ok: false, stale: true };
-      if (typeof libraryPerfCount === 'function') {
-        libraryPerfCount('aggregateRequests', 1);
-        // 1 次聚合请求替代旧版的 source / options / favorites / catalog 4 次请求
-        libraryPerfCount('mergedRequests', 4);
-      }
-      if (data.timing && typeof data.timing === 'object') {
-        if (typeof libraryPerfBackend === 'function') {
-          libraryPerfBackend('authMs', data.timing.authMs, true);
-          libraryPerfBackend('dataMs', data.timing.dataMs, true);
-        }
-      }
       return { ok: true, data: data };
     } catch (_error) {
       // 有界超时 / 网络错误 / 解析失败 → 交给调用方退回旧版读取
       return { ok: false };
     }
+  }
+
+  function reportLibraryBootstrapAggregatePerf(data) {
+    if (typeof libraryPerfCount === 'function') {
+      libraryPerfCount('aggregateRequests', 1);
+      // 1 次聚合请求替代旧版的 source / options / favorites / catalog 4 次请求
+      libraryPerfCount('mergedRequests', 4);
+    }
+    if (data && data.timing && typeof data.timing === 'object' && typeof libraryPerfBackend === 'function') {
+      libraryPerfBackend('authMs', data.timing.authMs, true);
+      libraryPerfBackend('dataMs', data.timing.dataMs, true);
+    }
+  }
+
+  // 恢复有效会话后调用：在 #library/#home 与在线账号校验并行发主聚合（只读四项）。
+  // 同一用户 + 同一有效令牌 + 同一权限上下文只发一次；失败也记为已用，后续走正常加载（v967 回退）。
+  function startLibraryBootstrapPrefetch(routeHint) {
+    if (typeof libraryPerfBaselineMode === 'function' && libraryPerfBaselineMode()) return null; // ?vfBaseline=1 关闭本轮并行
+    if (typeof libraryLegacyModeActive === 'function' && libraryLegacyModeActive()) return null; // vfLegacy 仍绕过聚合
+    const route = String(routeHint || (typeof location !== 'undefined' && location && location.hash) || '').replace(/^#/, '');
+    if (route !== 'library' && route !== 'home') return null;
+    const context = libraryBootstrapPrefetchContext();
+    if (!context) return null;
+    if (libraryBootstrapPrefetch.key === context.key && libraryBootstrapPrefetch.permissions === context.permissions) {
+      // 同一上下文：pending/done 复用同一 promise，不重复请求；已失败不再预取
+      return libraryBootstrapPrefetch.status === 'failed' ? null : libraryBootstrapPrefetch.promise;
+    }
+    // 同一用户/令牌/权限上下文只能预取一次（消费或失败后不再预取，由正常加载走 v967 路径）
+    if (prefetchedLibrarySessions.has(state.session)) return null;
+    clearLibraryBootstrapPrefetch();
+    const serial = libraryBootstrapPrefetchSerial;
+    prefetchedLibrarySessions.add(state.session);
+    libraryBootstrapPrefetch.key = context.key;
+    libraryBootstrapPrefetch.permissions = context.permissions;
+    libraryBootstrapPrefetch.userId = context.userId;
+    libraryBootstrapPrefetch.token = context.token;
+    libraryBootstrapPrefetch.status = 'pending';
+    libraryBootstrapPrefetch.createdAt = Date.now();
+    const stillFresh = function() {
+      if (serial !== libraryBootstrapPrefetchSerial) return false;
+      const currentContext = libraryBootstrapPrefetchContext();
+      if (!currentContext || currentContext.key !== context.key) return false;
+      // 预取前已有权限上下文：期间权限上下文变了就作废；首次加载（快照为空）允许在线校验后出现快照
+      if (context.permissions && currentContext.permissions !== context.permissions) return false;
+      return true;
+    };
+    const promise = fetchLibraryBootstrapAggregateRequest(stillFresh, context).then(function(result) {
+      if (serial !== libraryBootstrapPrefetchSerial || libraryBootstrapPrefetch.key !== context.key || libraryBootstrapPrefetch.permissions !== context.permissions) return;
+      if (result && result.ok && stillFresh()) {
+        libraryBootstrapPrefetch.status = 'done';
+        libraryBootstrapPrefetch.result = result;
+        return;
+      }
+      libraryBootstrapPrefetch.status = 'failed';
+      libraryBootstrapPrefetch.result = null;
+    }).catch(function() {
+      if (serial !== libraryBootstrapPrefetchSerial) return;
+      libraryBootstrapPrefetch.status = 'failed';
+      libraryBootstrapPrefetch.result = null;
+    });
+    libraryBootstrapPrefetch.promise = promise;
+    return promise;
+  }
+
+  // 一次性消费预取结果：只有已验证账号（active、用户一致、权限上下文一致、令牌未变、未过期）才返回；
+  // 无论成功失败都清理掉，之后走正常加载（不会重复使用旧数据，也不会重复预取）。
+  async function takeLibraryBootstrapPrefetch(stillCurrent) {
+    if (typeof libraryPerfBaselineMode === 'function' && libraryPerfBaselineMode()) return null;
+    if (libraryBootstrapPrefetch.status === 'idle' && !libraryBootstrapPrefetch.key) return null;
+    const context = libraryBootstrapPrefetchContext();
+    if (!context) { clearLibraryBootstrapPrefetch(); return null; }
+    if (libraryBootstrapPrefetch.key !== context.key) { clearLibraryBootstrapPrefetch(); return null; }
+    const prefetchedPermissions = libraryBootstrapPrefetch.permissions;
+    const permissionChanged = function(currentContext) {
+      // 预取前已知权限上下文：必须与现在一致（首次加载快照为空时允许在线校验后出现快照）
+      return !!(prefetchedPermissions && (!currentContext || currentContext.permissions !== prefetchedPermissions));
+    };
+    if (permissionChanged(context)) { clearLibraryBootstrapPrefetch(); return null; }
+    if (libraryBootstrapPrefetch.status === 'pending' && libraryBootstrapPrefetch.promise) {
+      try { await libraryBootstrapPrefetch.promise; } catch (_error) {}
+    }
+    // 等待期间上下文可能已变（换号 / 退出 / 过期 / 权限修订 / 维护态）
+    const latest = libraryBootstrapPrefetchContext();
+    if (!latest || latest.key !== context.key || libraryBootstrapPrefetch.key !== context.key || permissionChanged(latest)) {
+      clearLibraryBootstrapPrefetch();
+      return null;
+    }
+    const status = libraryBootstrapPrefetch.status;
+    const result = libraryBootstrapPrefetch.result;
+    const createdAt = libraryBootstrapPrefetch.createdAt;
+    clearLibraryBootstrapPrefetch(); // 消费后不保留含令牌的标识。
+    if (status !== 'done' || !result || !result.ok) return null;
+    if (!createdAt || Date.now() - createdAt > LIBRARY_BOOTSTRAP_PREFETCH_MAX_AGE_MS) return null;
+    if (typeof stillCurrent === 'function' && !stillCurrent()) return null;
+    // 界面只在校验通过的上下文下消费：在线权限已刷新且账号 active、用户一致、已存在的权限上下文未变
+    const verified = typeof window.VFAccountAccess.snapshot === 'function' ? window.VFAccountAccess.snapshot() : null;
+    if (!verified || verified.status !== 'active' || String(verified.userId || '') !== context.userId) return null;
+    // 首次打开时权限快照为空。用两次独立在线鉴权的结果核对账号、环境和权限版本。
+    const scope = result.data.accessScope;
+    if (!scope || scope.status !== 'active' || scope.userId !== verified.userId
+      || libraryPrefetchPermissionFingerprint(scope) !== libraryPrefetchPermissionFingerprint(verified)) return null;
+    return result;
+  }
+
+  async function loadLibraryBootstrapAggregate(stillCurrent) {
+    if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return { ok: false, skipped: true };
+    if (libraryLegacyModeActive()) return { ok: false, skipped: true };
+    // v968：优先一次性消费会话恢复期与在线校验并行发出的预取；失败 / 不匹配则走 v967 正常请求
+    const prefetched = await takeLibraryBootstrapPrefetch(stillCurrent);
+    if (typeof stillCurrent === 'function' && !stillCurrent()) return { ok: false, stale: true };
+    if (prefetched && prefetched.ok) {
+      reportLibraryBootstrapAggregatePerf(prefetched.data);
+      if (typeof libraryPerfMark === 'function') libraryPerfMark('prefetchUsed');
+      return prefetched;
+    }
+    const result = await fetchLibraryBootstrapAggregateRequest(stillCurrent, null);
+    if (result && result.ok) {
+      const scope = result.data.accessScope;
+      const verified = window.VFAccountAccess.snapshot?.();
+      if (scope && (!verified || scope.userId !== verified.userId || verified.status !== 'active' ||
+          scope.status !== 'active' || libraryPrefetchPermissionFingerprint(scope) !== libraryPrefetchPermissionFingerprint(verified))) {
+        return { ok: false, authFailed: true };
+      }
+      reportLibraryBootstrapAggregatePerf(result.data);
+    }
+    return result;
   }
 
   // v967 热启后台清单：独立的只读 manifestOnly=1 接口（同 accessContext + dataPlan，固定三列），
@@ -7698,17 +7933,24 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     }
   }
 
-  // 首屏列表读取：优先聚合接口；失败 / 鉴权失败 / 源过滤生效 / 缺源字段 / ?vfLegacy=1 时退回旧版并行读取。
-  // 活动选项补缺（ensureCaseActivityOptions）与列表读取始终并行，不在聚合返回后再串行等待。
+  // 预取的活动选项已齐全时省去第二次读库。若有缺项或旧类别，仍由原流程核对所有行再补缺。
+  function libraryActivityOptionsComplete(options) {
+    const rows = options.filter(row => row.option_type === 'activity' || row.option_type === CASE_ACTIVITY_OPTION_TYPE);
+    if (rows.some(row => row.option_type === 'activity' && !CASE_ACTIVITY_LEGACY_NAMES.includes(row.name_zh))) return false;
+    const names = new Set(rows.map(row => row.name_zh));
+    return FILTER_SECTIONS_CONFIG.activity.values.every(name => names.has(name));
+  }
+
   async function loadLibraryBootstrapLists(stillCurrent) {
     const current = typeof stillCurrent === 'function' ? stillCurrent : function() { return true; };
-    let ensureActivitiesPromise;
-    try {
-      ensureActivitiesPromise = Promise.resolve(ensureCaseActivityOptions()).then(function(value) { return value === true; }).catch(function() { return false; });
-    } catch (_error) {
-      ensureActivitiesPromise = Promise.resolve(false);
-    }
     const attemptedAggregate = !libraryLegacyModeActive() && !libraryHasActiveSourceFilters();
+    const checkActivities = async () => {
+      try { return await ensureCaseActivityOptions(); } catch (_error) { return false; }
+    };
+    const reuseOptions = attemptedAggregate && libraryBootstrapPrefetch.key && libraryBootstrapPrefetch.status !== 'failed';
+    const ensureActivitiesPromise = reuseOptions ? null : checkActivities();
+    // 本轮不走聚合（源过滤 / 旧版模式）：丢弃任何未消费的预取，避免旧数据滞留或稍后被误用
+    if (!attemptedAggregate && typeof clearLibraryBootstrapPrefetch === 'function') clearLibraryBootstrapPrefetch();
     if (attemptedAggregate) {
       const aggregateResult = await loadLibraryBootstrapAggregate(current);
       if (aggregateResult && aggregateResult.ok) {
@@ -7722,7 +7964,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
           : Promise.resolve().then(function() {
             applyMaterialCatalogBootstrapRow(Array.isArray(aggregate.catalog) ? (aggregate.catalog[0] || null) : null);
           });
-        const settled = await Promise.all([ensureActivitiesPromise, catalogTask]);
+        const activities = ensureActivitiesPromise || (libraryActivityOptionsComplete(aggregate.options) ? false : checkActivities());
+        const settled = await Promise.all([activities, catalogTask]);
         if (!current()) return { aggregated: true, stale: true };
         // 活动选项有迁移/新增 → 重读一次选项（与旧版一致）
         if (settled[0]) await loadLibraryOptions();
@@ -7740,7 +7983,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     }
     const startedAt = typeof libraryPerfNow === 'function' ? libraryPerfNow() : Date.now();
     const results = await Promise.all([
-      ensureActivitiesPromise,
+      ensureActivitiesPromise || checkActivities(),
       loadLibraryOptions(),
       loadLibraryFavorites(),
       loadLibrarySources(),
@@ -8129,7 +8372,9 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       firstColumn.insertAdjacentHTML('afterbegin', html);
       return;
     }
-    grid.insertAdjacentHTML('afterbegin', html);
+    const firstPage = grid.querySelector('.library-grid-page');
+    if (firstPage) firstPage.insertAdjacentHTML('afterbegin', html);
+    else grid.insertAdjacentHTML('afterbegin', html);
   }
 
   // 先在本机显示一张占位卡（图＝本地文件，零网络）。返回条目，调用方拿它来收尾。
@@ -8707,7 +8952,12 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     });
     chunkArray(targetPaths, SIGNED_URL_BATCH_SIZE).forEach(function(pathBatch) {
       const signingPromise = (async function() {
+        // v968：签名阶段计时（真实 createSignedUrls 往返；失败的尝试也算实际耗时）
+        const signStartedAt = typeof libraryPerfNow === 'function' ? libraryPerfNow() : 0;
         const { data, error } = await state.supabase.storage.from(LIBRARY_BUCKET).createSignedUrls(pathBatch, 60 * 60);
+        if (typeof libraryPerfStageAdd === 'function' && typeof libraryPerfNow === 'function') {
+          libraryPerfStageAdd('signing', libraryPerfNow() - signStartedAt);
+        }
         if (error) throw error;
         if (!stillSameUser()) return;
         const signedAt = Date.now();
@@ -8762,36 +9012,125 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     libraryImageLoadTimers.set(img, timer);
   }
 
-  async function signVisibleLibraryUrls(items) {
-    if (state.localPreview || !state.supabase) return;
-    // v966：签名回来后如果已经换了账号，不再去改（新账号的）卡片图片
-    const visibleUser = String(state.session?.user?.id || '');
-    var paths = [];
-    // v966：先用一次 Map 把 source 索引好，避免每张卡片都线性 find 一遍 librarySources
-    const sourceById = librarySourceIndexById();
-    items.forEach(function(item) {
-      var src = sourceById.get(String(item.preview.source_file_id));
-      var bookmarkCoverPath = src && isBookmarkSource(src) ? libraryBookmarkCoverPreviewPath(src.id) : '';
-      var p = bookmarkCoverPath || item.preview.preview_path;
-      if (p) paths.push(p);
-      // 案例项目没有源文件，缩略图同样需要签名，否则网格/列表拿不到最后一帧
-      var thumbPath = src ? libraryThumbnailPathForPreview(item.preview, src) : '';
-      if (thumbPath && !libraryThumbUnavailable(thumbPath)) paths.push(thumbPath);
-      // GIF 转出来的无声循环视频：静态位用的是它的 poster，视频本身要单独签名
-      var gifVideo = src ? libraryGifVideoForPreview(item.preview, src) : null;
-      if (gifVideo?.video) paths.push(gifVideo.video);
-    });
-    if (paths.length) {
-      try {
-        await signLibraryPreviewUrls(paths);
-      } catch (error) {
-        console.warn('Preview signing failed:', error);
-      }
+  // ── v968：首屏图片/签名优先级 ──────────────────────────────────────────────
+  // CSS 多列（columns:4）下首屏可见卡片不是数组前几张，而是各列顶部；按实际可见卡片
+  // （getBoundingClientRect 与视口相交）挑首屏优先项：先签少量缩略图并立刻挂图，后续批次再补其余卡片/原图/动图。
+  const LIBRARY_FIRST_SIGN_CARDS = 12;
+
+  function librarySignedUrlFresh(path) {
+    if (!path) return false;
+    const refreshBefore = Date.now() - 50 * 60 * 1000;
+    return !!state.libraryPreviewUrls[path] && Number(state.libraryPreviewUrlSignedAt[path] || 0) >= refreshBefore;
+  }
+
+  function librarySignPathsForItem(item, sourceById, thumbOnly) {
+    const paths = [];
+    if (!item || !item.preview) return paths;
+    const src = sourceById ? sourceById.get(String(item.preview.source_file_id)) : null;
+    const bookmarkCoverPath = src && isBookmarkSource(src) ? libraryBookmarkCoverPreviewPath(src.id) : '';
+    const displayPath = bookmarkCoverPath || item.preview.preview_path || '';
+    const thumbPath = src ? libraryThumbnailPathForPreview(item.preview, src) : '';
+    const thumbUsable = !!thumbPath && !libraryThumbUnavailable(thumbPath);
+    if (thumbOnly) {
+      // 首屏优先只签缩略图（没有可用缩略图时才退回显示用预览图），不把大量原图/动图视频塞进首批
+      const firstPath = thumbUsable ? thumbPath : displayPath;
+      if (firstPath) paths.push(firstPath);
+      return paths;
     }
-    // 不管有没有新签名，都更新 DOM 里的图片 src，防止并发清缓存导致图片空白
-    if (visibleUser !== String(state.session?.user?.id || '')) return;
+    if (displayPath) paths.push(displayPath);
+    // 案例项目没有源文件，缩略图同样需要签名，否则网格/列表拿不到最后一帧
+    if (thumbUsable) paths.push(thumbPath);
+    // GIF 转出来的无声循环视频：静态位用的是它的 poster，视频本身要单独签名
+    var gifVideo = src ? libraryGifVideoForPreview(item.preview, src) : null;
+    if (gifVideo?.video) paths.push(gifVideo.video);
+    return paths;
+  }
+
+  function libraryCollectUnsignedPaths(items, sourceById, thumbOnly) {
+    const paths = [];
+    const seen = new Set();
+    (items || []).forEach(function(item) {
+      librarySignPathsForItem(item, sourceById, thumbOnly).forEach(function(path) {
+        if (!path || seen.has(path) || librarySignedUrlFresh(path)) return;
+        seen.add(path);
+        paths.push(path);
+      });
+    });
+    return paths;
+  }
+
+  function libraryFirstScreenItems(items) {
+    const grid = document.getElementById('library-grid');
+    const list = Array.isArray(items) ? items : [];
+    if (!grid || typeof grid.querySelectorAll !== 'function') return list.slice();
+    const byPreviewId = new Map();
+    list.forEach(function(item) { if (item && item.preview) byPreviewId.set(String(item.preview.id), item); });
+    const cards = Array.from(grid.querySelectorAll('.library-card[data-preview-id]') || []);
+    if (!cards.length) return list.slice();
+    const viewport = libraryInfiniteScrollTargetViewport(libraryScrollMetrics());
+    const visible = [];
+    let index = 0;
+    cards.forEach(function(card) {
+      const item = byPreviewId.get(String((card && card.dataset && card.dataset.previewId) || ''));
+      if (!item) return;
+      const order = index;
+      index += 1;
+      let rect = null;
+      if (card && typeof card.getBoundingClientRect === 'function') rect = card.getBoundingClientRect();
+      if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) {
+        // 拿不到布局信息：退回 DOM 顺序
+        visible.push({ item: item, top: order, left: 0, order: order });
+        return;
+      }
+      const width = Number.isFinite(rect.width) ? rect.width : 1;
+      const height = Number.isFinite(rect.height) ? rect.height : 1;
+      if (width <= 0 || height <= 0) return;
+      const inViewport = rect.bottom > viewport.top && rect.top < viewport.bottom
+        && rect.right > viewport.left && rect.left < viewport.right;
+      if (!inViewport) return;
+      visible.push({ item, card, top: rect.top, left: rect.left, order });
+    });
+    if (!visible.length) return list.slice();
+    // 视觉顺序：按真实位置（先上后左），多列布局不会被数组头误导
+    visible.sort(function(a, b) {
+      return (a.top - b.top) || (a.left - b.left) || (a.order - b.order);
+    });
+    visible.slice(0, LIBRARY_FIRST_SIGN_CARDS).forEach(({ card }, index) => {
+      const image = card?.querySelector?.('.library-thumb img');
+      if (!image) return;
+      if (index < 4) image.fetchPriority = 'high';
+      image.loading = 'eager';
+    });
+    return visible.map(function(entry) { return entry.item; });
+  }
+
+  let libraryVisibleSignRunId = 0;
+  async function signVisibleLibraryUrls(items, options) {
+    if (state.localPreview || !state.supabase) return;
+    // 只允许新网格取代旧网格。详情、上传和收藏的请求与网格互不取消。
+    const grid = !!options?.grid;
+    const runId = grid ? ++libraryVisibleSignRunId : 0;
+    const userId = state.session?.user?.id;
+    const current = () => userId === state.session?.user?.id && (!grid || runId === libraryVisibleSignRunId);
+    const sourceById = librarySourceIndexById();
+    const sign = async (paths) => {
+      if (!paths.length) return;
+      try { await signLibraryPreviewUrls(paths); }
+      catch (error) { console.warn('Preview signing failed:', error); }
+    };
+    if (grid && !libraryPerfBaselineMode() && libraryCollectUnsignedPaths(items, sourceById, false).length) {
+      const first = libraryFirstScreenItems(items).slice(0, LIBRARY_FIRST_SIGN_CARDS);
+      const paths = libraryCollectUnsignedPaths(first, sourceById, true);
+      // 已有的首屏图可立刻使用，不必等待其他行的签名。
+      if (paths.length) await sign(paths);
+      if (!current()) return;
+      updateLibraryCardImages(first);
+    }
+    // 首屏已全部命中缓存时，后续行仍可能没有地址。共用已有的并行分批和在途去重。
+    const remaining = libraryCollectUnsignedPaths(items, sourceById, false);
+    if (remaining.length) await sign(remaining);
+    if (!current()) return;
     updateLibraryCardImages(items);
-    // 签名刚下来的无声循环视频在这一轮补上地址
     scheduleAutoplayVideoSweep();
   }
 
@@ -9811,17 +10150,24 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     }
     // 重建前把已解码图片保存在跨分组缓存中；切到其他分类再回来时直接挂回同一节点。
     rememberRenderedLibraryPreviewImages(grid);
-    grid.innerHTML = caseBoard
-      ? renderCaseBoardColumns(visibleItems)
-      : visibleItems.map(renderLibraryCard).join('');
-    // 把此前任意分组中已加载的节点挂回新 DOM，保持浏览器内的已解码像素。
+    if (!caseBoard && visibleItems.length > LIBRARY_RENDER_STEP) {
+      // CSS 多列会在新增卡片后把之前的整页重新分列。每页单独平衡，滚动时已读内容不换列。
+      grid.innerHTML = chunkArray(visibleItems, LIBRARY_RENDER_STEP).map(page =>
+        '<div class="library-grid-page">' + page.map(renderLibraryCard).join('') + '</div>'
+      ).join('');
+    } else {
+      grid.innerHTML = caseBoard
+        ? renderCaseBoardColumns(visibleItems)
+        : visibleItems.map(renderLibraryCard).join('');
+    }
+    // v968：卡片 DOM 一落地就记「真实出卡」；随后挂回已解码缓存图时首图阶段才有时长可算
+    if (visibleItems.length > 0 && typeof libraryPerfMark === 'function') libraryPerfMark('cards');
+    // 重建前把已解码图片保存在跨分组缓存中；切到其他分类再回来时直接挂回同一节点。
     restoreRememberedLibraryPreviewImages(grid);
     wireLibraryCards();
-    // v967：真实卡片 DOM 已吐到网格，记下首次出卡耗时（含缓存打底的首屏）
-    if (visibleItems.length > 0 && typeof libraryPerfMark === 'function') libraryPerfMark('cards');
     bindLibraryInfiniteScroll();
     renderLibraryInspector();
-    void signVisibleLibraryUrls(visibleItems);
+    void signVisibleLibraryUrls(visibleItems, { grid: true });
     visibleItems.forEach(function(item) { void hydrateLibraryTemplateDimension(item); });
     // GIF 封面的无声循环视频：进视口才播（顺带把还没有视频产物的 GIF 排进转码队列）
     scheduleAutoplayVideoSweep();
@@ -9941,18 +10287,88 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     resetLibraryPinAutoHide();
   }
 
-  function bindLibraryInfiniteScroll() {
-    const target = els.content || document.scrollingElement;
-    if (!target) return;
-    if (libraryInfiniteScrollTarget !== target) {
-      if (libraryInfiniteScrollTarget && libraryInfiniteScrollTarget !== document.scrollingElement) {
-        libraryInfiniteScrollTarget.removeEventListener('scroll', scheduleLibraryInfiniteScrollCheck);
-      } else if (libraryInfiniteScrollTarget === document.scrollingElement) {
-        window.removeEventListener('scroll', scheduleLibraryInfiniteScrollCheck);
+  // ── v968：按真实滚动容器计算剩余距离 ─────────────────────────────────────
+  // 开发者侧栏宽屏实测：#content 的 clientHeight 与 scrollHeight 相等（6914），实际是窗口在滚；
+  // 旧逻辑总是取 #content 算剩余距离得 0，静止时就不断 48→全库 地重复重画与签名。
+  // 规则：内层内容容器自身真的溢出（scrollHeight > clientHeight）才当内滚动，否则用窗口/文档滚动；
+  // 两种布局都保留，短页剩余距离小仍会自动填满。
+  function libraryScrollMetrics() {
+    const rootScroller = document.scrollingElement || document.documentElement || document.body;
+    const content = els.content || null;
+    const contentMetrics = content ? {
+      scrollTop: Number(content.scrollTop) || 0,
+      clientHeight: Number(content.clientHeight) || 0,
+      scrollHeight: Number(content.scrollHeight) || 0
+    } : null;
+    if (contentMetrics && contentMetrics.clientHeight > 0 && contentMetrics.scrollHeight > contentMetrics.clientHeight + 1) {
+      return {
+        mode: 'inner',
+        element: content,
+        scrollTop: contentMetrics.scrollTop,
+        clientHeight: contentMetrics.clientHeight,
+        scrollHeight: contentMetrics.scrollHeight,
+        remaining: contentMetrics.scrollHeight - contentMetrics.scrollTop - contentMetrics.clientHeight
+      };
+    }
+    const win = typeof window !== 'undefined' ? window : {};
+    const docEl = document.documentElement || {};
+    const scrollTop = Number(win.scrollY) || Number(rootScroller && rootScroller.scrollTop) || Number(docEl.scrollTop) || 0;
+    const clientHeight = Number(win.innerHeight) || Number(docEl.clientHeight) || 0;
+    const scrollHeight = Math.max(
+      Number(rootScroller && rootScroller.scrollHeight) || 0,
+      Number(docEl.scrollHeight) || 0,
+      Number(document.body && document.body.scrollHeight) || 0
+    );
+    return {
+      mode: 'window',
+      element: rootScroller,
+      scrollTop: scrollTop,
+      clientHeight: clientHeight,
+      scrollHeight: scrollHeight,
+      remaining: scrollHeight - scrollTop - clientHeight
+    };
+  }
+
+  function libraryInfiniteScrollThreshold(clientHeight) {
+    // 在距离底部约 1.5 屏时预先追加，用户滚到底前新卡片已经开始加载。
+    return Math.max(900, (Number(clientHeight) || 0) * 1.5);
+  }
+
+  // 首屏可见卡片判定用的视口矩形（视口坐标）：内滚动取内容容器可见矩形，窗口滚动取 window 视口
+  function libraryInfiniteScrollTargetViewport(metrics) {
+    const win = typeof window !== 'undefined' ? window : {};
+    if (metrics && metrics.mode === 'inner' && metrics.element && typeof metrics.element.getBoundingClientRect === 'function') {
+      const rect = metrics.element.getBoundingClientRect();
+      if (rect && Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && rect.bottom > rect.top) {
+        return {
+          top: rect.top,
+          bottom: rect.bottom,
+          left: Number.isFinite(rect.left) ? rect.left : 0,
+          right: Number.isFinite(rect.right) ? rect.right : (Number(win.innerWidth) || Infinity)
+        };
       }
-      libraryInfiniteScrollTarget = target;
-      if (target === document.scrollingElement) window.addEventListener('scroll', scheduleLibraryInfiniteScrollCheck, { passive: true });
-      else target.addEventListener('scroll', scheduleLibraryInfiniteScrollCheck, { passive: true });
+    }
+    const docEl = document.documentElement || {};
+    return {
+      top: 0,
+      bottom: Number(win.innerHeight) || Number(docEl.clientHeight) || 0,
+      left: 0,
+      right: Number(win.innerWidth) || Number(docEl.clientWidth) || Infinity
+    };
+  }
+
+  function bindLibraryInfiniteScroll() {
+    const content = els.content || null;
+    if (libraryInfiniteScrollBoundContent !== content) {
+      if (libraryInfiniteScrollBoundContent) libraryInfiniteScrollBoundContent.removeEventListener('scroll', scheduleLibraryInfiniteScrollCheck);
+      libraryInfiniteScrollBoundContent = content;
+      if (content) content.addEventListener('scroll', scheduleLibraryInfiniteScrollCheck, { passive: true });
+    }
+    // v968：窗口与内层容器都监听（真实滚动容器随布局不同而异），去重只绑一次
+    if (!libraryInfiniteScrollWindowBound) {
+      window.addEventListener('scroll', scheduleLibraryInfiniteScrollCheck, { passive: true });
+      window.addEventListener('resize', scheduleLibraryInfiniteScrollCheck, { passive: true });
+      libraryInfiniteScrollWindowBound = true;
     }
     // 首批素材不足以填满高屏时也会自动继续补齐，不需要用户先滚动一次。
     scheduleLibraryInfiniteScrollCheck();
@@ -9964,12 +10380,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       libraryInfiniteScrollFrame = 0;
       const grid = document.getElementById('library-grid');
       if (!grid || !state.libraryItems || state.libraryVisibleLimit >= state.libraryItems.length) return;
-      const target = libraryInfiniteScrollTarget;
-      const scrollTop = target === document.scrollingElement ? (window.scrollY || document.documentElement.scrollTop || 0) : target.scrollTop;
-      const clientHeight = target === document.scrollingElement ? window.innerHeight : target.clientHeight;
-      const scrollHeight = target === document.scrollingElement ? document.documentElement.scrollHeight : target.scrollHeight;
-      // 在距离底部约 1.5 屏时预先追加，用户滚到末尾前新卡片已经开始加载。
-      if (scrollHeight - scrollTop - clientHeight > Math.max(900, clientHeight * 1.5)) return;
+      const metrics = libraryScrollMetrics();
+      if (metrics.remaining > libraryInfiniteScrollThreshold(metrics.clientHeight)) return;
       state.libraryVisibleLimit = Math.min(state.libraryItems.length, state.libraryVisibleLimit + LIBRARY_RENDER_STEP);
       renderLibraryGrid();
     });
@@ -12468,40 +12880,90 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     });
   }
 
+  // ── v968：JSZip 按需加载（index.html 不再挂外链阻塞脚本；本地 tools/vendor 已有）──────
+  let libraryJsZipPromise = null;
+  function loadLibraryJsZip() {
+    if (typeof window !== 'undefined' && window.JSZip) return Promise.resolve(window.JSZip);
+    if (libraryJsZipPromise) return libraryJsZipPromise;
+    libraryJsZipPromise = new Promise(function(resolve, reject) {
+      try {
+        if (typeof document === 'undefined' || !document.createElement) throw new Error('document unavailable');
+        var script = document.createElement('script');
+        script.src = './tools/vendor/jszip.min.js?v=' + encodeURIComponent(TOOL_UI_VERSION);
+        script.async = true;
+        var cleanup = function() { if (script.parentNode) script.parentNode.removeChild(script); };
+        script.onload = function() {
+          if (typeof window !== 'undefined' && window.JSZip) {
+            resolve(window.JSZip);
+          } else {
+            libraryJsZipPromise = null;
+            cleanup();
+            reject(new Error('JSZip failed to load.'));
+          }
+        };
+        script.onerror = function() {
+          libraryJsZipPromise = null;
+          cleanup();
+          reject(new Error('JSZip failed to load.'));
+        };
+        (document.head || document.body || document.documentElement).appendChild(script);
+      } catch (error) {
+        libraryJsZipPromise = null;
+        reject(error);
+      }
+    });
+    return libraryJsZipPromise;
+  }
+
   async function batchDownloadSelected() {
     var ids = Array.from(state.librarySelectedIds);
     if (!ids.length) return;
     showDownloadToast((state.lang === 'zh' ? '正在打包 ' : 'Packing ') + ids.length + (state.lang === 'zh' ? ' 张图片...' : ' images...'));
-    // 并行拉取所有图片
-    var tasks = ids.map(function(pid, i) {
-      var item = libraryItemByPreviewId(pid);
-      if (!item) return Promise.resolve(null);
-      var filename = item.preview.preview_filename || ('image_' + (i + 1) + '.jpg');
-      if (item.url) {
-        return fetch(item.url).then(function(r) {
-          if (!r.ok) throw new Error('bad');
-          return r.blob().then(function(b) { return { name: filename, blob: b }; });
-        }).catch(function() {
-          return state.supabase.storage.from(LIBRARY_BUCKET).download(item.preview.preview_path).then(function(r) {
-            return r.data ? { name: filename, blob: r.data } : null;
+    // v968：先按需加载打包组件；加载失败直接提示，不先下载一堆原图
+    var JSZipCtor;
+    try {
+      JSZipCtor = await loadLibraryJsZip();
+      if (typeof JSZipCtor !== 'function') throw new Error('JSZip unavailable');
+    } catch (error) {
+      console.warn('Batch download packer unavailable:', error);
+      alert(state.lang === 'zh' ? '打包组件加载失败，请检查网络后重试。' : 'The packing component failed to load. Check your connection and try again.');
+      return;
+    }
+    try {
+      // 并行拉取所有图片
+      var tasks = ids.map(function(pid, i) {
+        var item = libraryItemByPreviewId(pid);
+        if (!item) return Promise.resolve(null);
+        var filename = item.preview.preview_filename || ('image_' + (i + 1) + '.jpg');
+        if (item.url) {
+          return fetch(item.url).then(function(r) {
+            if (!r.ok) throw new Error('bad');
+            return r.blob().then(function(b) { return { name: filename, blob: b }; });
+          }).catch(function() {
+            return state.supabase.storage.from(LIBRARY_BUCKET).download(item.preview.preview_path).then(function(r) {
+              return r.data ? { name: filename, blob: r.data } : null;
+            });
           });
+        }
+        return state.supabase.storage.from(LIBRARY_BUCKET).download(item.preview.preview_path).then(function(r) {
+          return r.data ? { name: filename, blob: r.data } : null;
         });
-      }
-      return state.supabase.storage.from(LIBRARY_BUCKET).download(item.preview.preview_path).then(function(r) {
-        return r.data ? { name: filename, blob: r.data } : null;
       });
-    });
-    var results = await Promise.all(tasks);
-    var zip = new JSZip();
-    results.forEach(function(r) {
-      if (r) zip.file(r.name, r.blob);
-    });
-    var zipBlob = await zip.generateAsync({ type: 'blob' });
-    triggerBlobDownload(zipBlob, 'batch-download-' + ids.length + '.zip');
-    ids.forEach(function(pid) {
-      var item = libraryItemByPreviewId(pid);
-      if (item) void logAssetEvent('batch_download', item);
-    });
+      var results = await Promise.all(tasks);
+      var zip = new JSZipCtor();
+      results.forEach(function(r) {
+        if (r) zip.file(r.name, r.blob);
+      });
+      var zipBlob = await zip.generateAsync({ type: 'blob' });
+      triggerBlobDownload(zipBlob, 'batch-download-' + ids.length + '.zip');
+      ids.forEach(function(pid) {
+        var item = libraryItemByPreviewId(pid);
+        if (item) void logAssetEvent('batch_download', item);
+      });
+    } catch (error) {
+      console.warn('Batch download failed:', error);
+      alert(state.lang === 'zh' ? '打包下载失败，请稍后重试。' : 'Batch download failed. Please try again.');
+    }
   }
 
   /* ── 批量编辑 ── */

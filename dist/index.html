@@ -4,8 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GCC Design</title>
+  <script src="./config.js?v=20260805-unified-v76" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=20261226-library-faststart-v968">
+  <link rel="stylesheet" href="./account-access.css?v=20261226-library-faststart-v968">
+  <!-- v968：核心脚本提到大段内联样式之前，让浏览器更早发现并并行下载（均 defer）；JSZip 改为按需加载 -->
+  <script src="./account-access.js?v=20261226-library-faststart-v968" defer></script>
   <script src="./tools/vendor/supabase-js.js?v=20260805-unified-v76" defer></script>
-  <link rel="stylesheet" href="./styles.css?v=20261226-library-boost-v967">
+  <script src="./template-source-cache.js?v=20261226-library-faststart-v968" defer></script>
+  <script src="./app.js?v=20261226-library-faststart-v968" defer></script>
   <style>
     .library-control-strip {
       margin-left: 0 !important;
@@ -888,12 +894,6 @@
       color: #fff;
     }
   </style>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="./config.js?v=20260805-unified-v76"></script>
-    <link rel="stylesheet" href="./account-access.css?v=20261226-library-boost-v967">
-    <script src="./account-access.js?v=20261226-library-boost-v967" defer></script>
-    <script src="./template-source-cache.js?v=20261226-library-boost-v967" defer></script>
-    <script src="./app.js?v=20261226-library-boost-v967" defer></script>
 </head>
 <body>
   <button id="global-interface-mode-toggle" class="global-interface-mode-toggle" type="button" data-mode="user" data-tooltip-side="left" aria-pressed="false" aria-label="切换到开发者模式" hidden>

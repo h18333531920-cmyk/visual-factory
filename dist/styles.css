@@ -7041,6 +7041,12 @@ body,
   column-gap: 10px;
 }
 
+.library-grid-page {
+  column-span: all;
+  column-count: inherit;
+  column-gap: inherit;
+}
+
 /* 案例墙：四列分列摆放（不用真网格，也不用 CSS 多列瀑布流）。案例封面高矮参差，
    真网格的行高按最高卡算，短封面下方会留一大块空白；多列瀑布流又按列高平衡分配，
    数量不足一整行时末几张会漂到中间的列上。分列由 JS 按"最矮列优先"落卡

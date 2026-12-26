@@ -4,7 +4,7 @@
 // 开关，其他客户端参数一律忽略），不提供任何任意代理能力。固定白名单并行取：
 // 源清单 / 选项 / 收藏 / 物料配置；热启时可附带轻量分页的预览版本清单（id/source_file_id/updated_at）。
 // 响应 no-store，带后端鉴权与数据查询耗时。
-import { accessContext, configFor, fail, reply } from '../_account-access.js';
+import { accessContext, configFor, fail, publicAccess, reply } from '../_account-access.js';
 import { dataPlan } from '../_account-data-policy.js';
 
 const PAGE_SIZE = 1000;
@@ -149,8 +149,12 @@ export async function handleLibraryBootstrap(request, env, fetcher = fetch) {
       catalogPromise
     ]);
     const dataMs = Math.round(now() - queryStartedAt);
+    // The browser may have started this read before /account-access finished.
+    // Bind it to the same verified account and permissions without returning a token.
+    const { userId, environment, revision, role, features, maintenance, status } = publicAccess(ctx);
     return reply({
       version: 967,
+      accessScope: { userId, environment, revision, role, features, maintenance, status },
       sources,
       options,
       favorites: favorites.map(row => row && row.preview_id).filter(id => id !== undefined && id !== null),
