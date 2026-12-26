@@ -13,19 +13,19 @@
 
 **新接手先读 `AGENTS.md` 和本节，再看 §11 开头的加载排查。** 文件地图见 §3，素材与搜索见 §7.1，部署与已知坑见 §8、§10。§11 后面的历次交接和 §14 的旧测试数字都是带日期的记录。版本以线上实际脚本和 Git 为准。
 
-**v970 已发测试站。** 本轮修正了识别进度误报和搜索筛选、逐图展示。正式站仍为 v960。测试和正式共用素材库，账号权限库分开。§7.8 解释搜索和标签关联，§11 记录发布及验收。
+**v971 已发测试站。** 首次打开素材库时，服务器可在列表响应内附带首屏预览信息及临时地址。正式站仍为 v960。两站共用素材库，账号权限库分开。§7.8 解释搜索和标签关联，§11 记录本轮验证与限制。
 
 | 项目 | 当前值 | 依据 |
 |---|---|---|
 | 正式站 | `https://gccdesign.app`（Cloudflare Pages 项目 `visual-factory`） | 实测 |
 | 正式站当前部署 | [gccdesign.app](https://gccdesign.app/) · **v960** · `20261019-upload-response-v960`，业务提交 `9769985`，发布提交 `b16e184`，[Actions 39266718667](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/39266718667) 于 10 月 19 日成功 | 12 月 26 日核对首页与主脚本，Cloudflare 部署 UUID 未回读 |
-| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v970 的改动 | 测试发布后重新核对过正式站脚本 |
-| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-tags-search-v970#library) · **v970** · `20261226-tags-search-v970` · `e88ef74` · [Actions 51930214566](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51930214566) | 部署作业 `160557270404` 于 2026-12-26 17:47:14（北京时间）成功。Cloudflare UUID 未取回。首页、样式、主程序和账号脚本与构建产物匹配 |
+| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v971 的改动 | 测试站发布后重新核对过正式站脚本 |
+| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-library-cold-v971#library) · **v971** · `20261226-library-cold-v971` · `4bcdac2` · [Actions 51936085786](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51936085786) | 部署作业 `160575826352` 于 2026-12-26 18:41:27（北京时间）成功。Cloudflare UUID 未取回。首页、样式、主程序和账号脚本均匹配构建产物 |
 | 健康检查 | `https://gccdesign.app/api/health` → `ready/aiReady/openaiReady/lk888Ready/volcImageReady/volcOutpaintReady` 全 `true`。**实测延迟 1.7–2.9 秒**（Pages Function 冷启动 + 上游调用是这个项目的基线，"点一下要等几秒"多半来在这） | 实测 2026-10-14 |
 | 代码仓库 | `https://github.com/h18333531920-cmyk/visual-factory`（**public**） | 实测 |
 | git `main` | 本地和远端均为 `3a8ad0f`（v481，2026-08-27），不能用作开发或发布基线 | 本地 Git + `git ls-remote origin`，2026-12-26 |
-| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v970**（`e88ef74`，已推送），前版 `b13d41d` | 2026-12-26，分支名中的 v871 是历史名称 |
-| 自动化测试 | v970 本地测试 **961/961** 通过，语法校验和 `npm run build:pages` 通过 | 2026-12-26 独立复核 |
+| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v971**（`4bcdac2`，已推送），前版 `e88ef74` | 2026-12-26，分支名中的 v871 是历史名称 |
+| 自动化测试 | v971 本地测试 **978/978** 通过，源文件和产物语法检查、`npm run build:pages` 通过 | 2026-12-26 独立复核 |
 | 后台识别 worker | **腾讯云已装好并跑通**：`/opt/case-tags/`（脚本 + `_ai.js` + `.local/recognize.env` 0600），主机已装 Node 20.20.2 与 ffmpeg 6.1.1，cron 每 5 分钟一批。⚠️ **worker 上仍是 v924 版脚本**（v926 又改过它、加了 `manual_effect_tags` 保护，需用户重传，见 §11 v926 条）；库里已经存在人工动效标签，旧 worker 再处理对应物料时有覆盖风险 | 实测 2026-10-16（只读检查服务器脚本） |
 | 逐图 AI 标签覆盖 | **已铺满全库**：`vf_preview_ai_tags` **1942 行 / 97 个有物料的案例项目**，**全部 `status='success'`（失败 0）**；`effect_tags` 非空 83 行，`manual_tags` 非空 3 行，`manual_effect_tags` 非空 1 行，`excluded_tags` 非空 0 行。页面计数显示 98，是因为另有一条无物料的空重复记录 `SMB King Kong Promotion Header Image`（id `2ad35832-e6b5-48b7-af56-d3ed26ec5468`）；它不是识别漏项 | 实测 2026-10-16（分页查库） |
 | 数据库 | Supabase 项目 `juuqvjmhzdgfggzrivbb`；测试站与正式站**共用同一个库和 `vf-library` 存储桶** | 实测（查库）+ 代码可查 |
@@ -308,6 +308,8 @@ node --test tests/          # 当前基线见 §0
 npm run build:pages         # 生成 dist/，wrangler 发的就是它
 ```
 
+从 v971 起，构建末尾运行 `scripts/minify-pages.cjs`，使用图标工具已安装的 esbuild 压缩 `dist/app.js` 和 `dist/styles.css`。可读源码留在仓库根目录。请用线上响应与 `dist/` 核对，不能再要求压缩文件与源文件逐字节相同。不要直接改压缩后的构建产物。
+
 ### 8.3 发测试站（自由发，发完把链接给用户）
 
 ```bash
@@ -439,6 +441,15 @@ git status --short && git log --oneline -3 && git rev-parse --abbrev-ref HEAD
 ---
 
 ## 11. 待办与未决事项
+
+### 2026-12-26 · v971 首次访问、封面与图库详情（仅测试站）
+
+- **发布与分工**　测试提交 `4bcdac2`，部署作业见 §0。Codex 确定方案和验收标准，DeepSeek 实现前端、聚合接口、构建与自测。Codex 审查、修复提前打开图库详情时的等待问题，移除加载时的模糊与缩放，执行独立测试和发布。没有对图片做二次压缩，没有改数据库、访问权限、正式部署或缩略图生成规格。
+- **首屏**　`public/account-access.js` 和 `app.js` 仅在推测缺少本地列表缓存时向主聚合请求加 `X-VF-Cold-Start: 1`。鉴权前仅检查缓存键，判断不准时沿用 v970 逻辑。`functions/api/library-bootstrap.js` 复用服务端鉴权和固定数据权限，从本次已授权的模板和图库中选最多 300 个标记源，按完整批次附带预览，最多签 48 个预览或缩略图地址。额外等待预算约 1.2 秒。校验权限、代次和本地更新后才应用，失败批次按原路径查询，未登录实测 401。案例和逐图标签仍按 v970 规则后台补齐。
+- **复测**　用同一开发者账号的「全部」视图，交替测[关闭加速](https://asset-gallery-test.visual-factory.pages.dev/?vfPerf=1&vfCold=1&vfNoPack=1#library)和[开启加速](https://asset-gallery-test.visual-factory.pages.dev/?vfPerf=1&vfCold=1#library)，各 3 次。两边都使用 v971 和压缩后的静态文件。`vfCold=1` 仅本次跳过列表和图片签名缓存读写，不清空浏览器图片、脚本缓存或登录会话，不等于新电脑首次登录。
+- **页内计时**　关闭时首张卡图为 5.54、4.92、4.11 秒，开启后为 3.97、3.23、3.73 秒，中位数 4.92 → 3.73 秒。首卡框中位数 2.90 → 3.06 秒，全库数据就绪 5.52 → 5.62 秒。首屏提前复用预览 227 条和临时地址 48 个；其余仍读 1,942 条完整预览。正常缓存命中时不请求首屏包，未发现列表重复全量读取。网络波动明显，后续可优先测书签快照和首批图片下载。
+- **画质**　浏览器检查 v970 与 v971 的 9 张默认视图封面、12 张图库图片，按标题核对原生像素相同，另在 1680 宽窗口对照图库截图。汉堡海报卡片为 480×600，点开详情为 1400×1750。部分旧缩略图只有 270 或 400 像素宽，高像素密度屏幕下的细节仍受原文件限制。详情现在会等待完整地址及图片加载，失败可重试；切换、关闭或换号时不覆盖新内容。
+- **交付文件**　主脚本与样式表的本地 gzip 合计从 v970 的 418,137 字节降到 253,357 字节。详见 `scripts/minify-pages.cjs`、`tests/library-cold-start-v971.test.mjs`、`tests/gallery-detail-quality-v971.test.mjs`。
 
 ### 2026-12-26 · v970 识别进度和关键词搜索（仅测试站）
 
