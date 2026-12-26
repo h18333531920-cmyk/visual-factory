@@ -974,7 +974,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261226-library-cold-v971';
+const TOOL_UI_VERSION = '20261226-analytics-review-v972';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -20058,11 +20058,66 @@ function libraryTagsForForm(formData, kind) {
     }
   }
 
+  // 年报沿用数据看板入口。固定截止时间的业务统计与滚动日志分别加载。
+  function annualAnalyticsMarkup(report, zh) {
+    const tr = (cn,en) => zh ? cn : en;
+    const num = value => {
+      if (!Number.isSafeInteger(value) || value < 0) throw new Error('Missing annual metric');
+      return value.toLocaleString('en-US');
+    };
+    const {business:b, all, stock:s, recovered:r, events} = report;
+    const accounts = {icons:tr('制作金刚','Create Icons'), static:tr('DIY 静态','Static DIY'), library:tr('素材库','Library')};
+    const tile = (name,n,detail) => `<div class="ar-tile"><div>${name}</div><strong>${num(n)}</strong><small>${detail}</small></div>`;
+    const row = (label,n) => `<div class="ar-pair"><span>${label}</span><b>${num(n)}</b></div>`;
+    const panel = (name,body) => `<section class="ar-panel"><h3>${name}</h3>${body}</section>`;
+    const table = (heads,rows) => `<div class="ar-scroll"><table><thead><tr>${heads.map(h=>'<th scope="col">'+h+'</th>').join('')}</tr></thead><tbody>${rows.map(([name,...ns]) =>
+      '<tr><th scope="row">'+name+'</th>'+ns.map(n=>'<td>'+num(n)+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`;
+    const titles = [tr('核心操作','Core actions'),tr('AI 生图','AI images'),tr('DIY 调用','DIY uses'),tr('下载记录','Downloads')];
+    const counts = a => [a.core,a.images,a.uses,a.downloads];
+    const accountRow = (title,a)=>[title,...counts(a),a.cutouts];
+    const day = escapeHtml(report.from.replaceAll('-','.'));
+    const end = escapeHtml(report.through.slice(0,16).replaceAll('-','.').replace('T',' '));
+    const info = tr('按共享账号的实际操作统计，无法区分使用人数。','Shared accounts do not identify individuals.');
+    return `<div class="ar-title"><h2>${tr('年度使用概览','Annual usage')}</h2><span>${day} – ${end} · UTC+8</span></div>
+      <div class="ar-tiles">
+        ${tile(titles[0],b.core,tr('生图 + DIY 调用 + 下载','Images + DIY uses + downloads'))}
+        ${tile(tr('使用天数','Active days'), report.days,tr('当天至少有一次核心操作','Days with a core action'))}
+        ${tile(titles[1], b.images,tr('按成功收据去重','Successful jobs only'))}
+        ${tile(titles[2], b.uses,tr('含社媒版式、组件和图库','Layouts, components and photos'))}
+        ${tile(titles[3], b.downloads,tr('含单项和批量下载','Single and batch downloads'))}
+      </div>
+      <div class="ar-panels">
+        ${panel(tr('AI 图像制作','AI production'),
+          row(tr('金刚图标（张）','Category icons'),b.icons)+row(tr('DIY 配图（张）','DIY images'),b.diy)+row(tr('智能抠图（次）','Cutouts'),b.cutouts)+
+          '<p>'+tr('抠图独立统计，不重复计入生图。','Cutouts are counted separately.')+'</p>')}
+        ${panel(tr('DIY 制图与社媒套版','DIY and social layouts'),
+          row(tr('社媒版式调用','Social layouts'),b.layout)+row(tr('组件及图库调用','Components and photos'),b.component+b.gallery)+
+          row(tr('跨天复用的版式','Layouts used on multiple days'),s.reused)+
+          '<p>'+tr(num(s.layouts)+' 个版式中有 '+num(s.applied)+' 个被使用。调用不代表成品导出。',num(s.applied)+' of '+num(s.layouts)+' layouts used. Uses are not exports.')+'</p>')}
+        ${panel(tr('案例与图库','Cases and gallery'),
+          row(tr('有物料的案例项目','Projects with assets'),s.projects)+row(tr('案例物料（份）','Case assets'),s.materials)+row(tr('图库图片（张）','Gallery images'),s.gallery)+
+          '<p>'+tr(num(b.packs)+' 次案例打包共含 '+num(b.packed)+' 份物料，重复下载累加。',num(b.packs)+' case ZIPs included '+num(b.packed)+' assets, including repeats.')+'</p>')}
+      </div>
+      ${panel(tr('业务账号使用明细','Business account breakdown'),'<p>'+info+'</p>'+
+        table([tr('共享账号','Account'),...titles,tr('抠图','Cutouts')],[...report.accounts.map(a=>accountRow(accounts[a.key],a)),accountRow(tr('合计','Total'),b)]))}
+      <details class="ar-panel"><summary>${tr('月度使用情况','Monthly breakdown')}</summary>
+        ${table([tr('月份','Month'),...titles,tr('抠图','Cutouts')],report.months.map(a=>accountRow(escapeHtml(a.month),a)))}</details>
+      <details class="ar-panel"><summary>${tr('年报与原始记录如何核对','Reconcile with the event log')}</summary>
+        ${table([tr('统计范围','Scope'),...titles,tr('抠图','Cutouts')],[accountRow(tr('全部账号','All accounts'),all),accountRow(tr('业务账号','Business accounts'),b)])}
+        <p>${tr('年报按北京时间锁定截至上述时间的记录。已剔除开发者账号及确认的兼容测试。部分历史记录没有站点标记，无法完全拆分测试站与正式站。','The snapshot excludes the developer account and verified compatibility tests. Some records lack an origin.')}</p>
+        <p>${tr('后台共 '+num(report.rawCount)+' 条事件。核心操作不含登录及会话恢复 '+num(events.login)+' 条、上传 '+num(events.upload)+' 条、查看 '+num(events.view)+' 条、收藏 '+num(events.favorite)+' 条。抠图来自独立收据。','The '+num(report.rawCount)+' logged events include logins, uploads, views and favorites outside core usage. Cutouts use separate receipts.')}</p>
+        <p>${tr('已核实补录图库入库 '+num(r.gallery)+' 条、案例入库 '+num(r.case)+' 条、收藏 '+num(r.favorite)+' 条。生图以服务器成功获得图片为准，缺少账号收据的早期图片未计入。','Restored '+num(r.gallery)+' gallery uploads, '+num(r.case)+' case uploads and '+num(r.favorite)+' favorites. Images without account receipts are excluded.')}</p>
+      </details>`;
+  }
+
+
+
   // ── 数据看板：页面渲染 ──
   async function renderAnalyticsPage() {
     parkActiveToolFrame();
     var zh = state.lang === 'zh';
-    await loadChartLibrary();
+    const showReport = !!window.VFAccountAccess?.maintenance?.();
+    const openReport = showReport && new URLSearchParams(location.search).get('report') !== 'live';
 
     // ===== HTML + Scoped CSS =====
     els.content.innerHTML = '\
@@ -20152,18 +20207,23 @@ function libraryTagsForForm(formData, kind) {
             #analytics-page .ana-charts-row { grid-template-columns: 1fr; }\
           }\
         </style>\
-        <div>\
+        <div class="ar-switch" id="ana-view-switch" hidden>\
+          <button type="button" data-view="annual">' + (zh ? '2026 年报' : '2026 report') + '</button>\
+          <button type="button" data-view="live">' + (zh ? '日常统计' : 'Rolling activity') + '</button>\
+        </div>\
+        <section id="ana-annual" hidden></section>\
+        <div id="ana-live" hidden>\
           <div class="ana-panel-header">\
             <div class="ana-filter-group" id="ana-range-btns">\
               <button class="ana-filter-btn" data-range="1">' + (zh ? '今日' : 'Today') + '</button>\
               <button class="ana-filter-btn active" data-range="7">' + (zh ? '近7天' : '7 Days') + '</button>\
               <button class="ana-filter-btn" data-range="30">' + (zh ? '近30天' : '30 Days') + '</button>\
-              <button class="ana-filter-btn" data-range="90">' + (zh ? '本季度' : 'Quarter') + '</button>\
+              <button class="ana-filter-btn" data-range="90">' + (zh ? '近90天' : '90 Days') + '</button>\
             </div>\
           </div>\
           <div class="ana-card-grid">\
-            <div class="ana-card"><div class="ana-card-icon teal"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z"/></svg></div><div class="ana-card-value" id="ana-total-ops">-</div><div class="ana-card-label">' + (zh ? '总操作次数' : 'Total Ops') + '</div></div>\
-            <div class="ana-card"><div class="ana-card-icon blue"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/></svg></div><div class="ana-card-value" id="ana-active-users">-</div><div class="ana-card-label">' + (zh ? '活跃用户数' : 'Active Users') + '</div></div>\
+            <div class="ana-card"><div class="ana-card-icon teal"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z"/></svg></div><div class="ana-card-value" id="ana-total-ops">-</div><div class="ana-card-label">' + (zh ? '操作记录（不含生图）' : 'Events excluding generation') + '</div></div>\
+            <div class="ana-card"><div class="ana-card-icon blue"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/></svg></div><div class="ana-card-value" id="ana-active-users">-</div><div class="ana-card-label">' + (zh ? '活跃账号数' : 'Active accounts') + '</div></div>\
             <div class="ana-card"><div class="ana-card-icon violet"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"/></svg></div><div class="ana-card-value" id="ana-upload-count">-</div><div class="ana-card-label">' + (zh ? '上传次数' : 'Uploads') + '</div></div>\
             <div class="ana-card"><div class="ana-card-icon rose"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg></div><div class="ana-card-value" id="ana-download-count">-</div><div class="ana-card-label">' + (zh ? '下载次数' : 'Downloads') + '</div></div>\
           </div>\
@@ -20187,6 +20247,12 @@ function libraryTagsForForm(formData, kind) {
       </div>';
 
     // ===== 状态 =====
+    const page = document.getElementById('analytics-page');
+    const viewSwitch = page.querySelector('#ana-view-switch');
+    const annual = page.querySelector('#ana-annual');
+    const live = page.querySelector('#ana-live');
+    const status = page.querySelector('#ana-data-status');
+    viewSwitch.hidden = !showReport;
     var currentRange = 7;
     var excludeAdmin = false;
     var fetchedData = null;
@@ -20243,12 +20309,17 @@ function libraryTagsForForm(formData, kind) {
 
     // ===== 渲染全部内容 =====
     async function renderAll() {
-      var request = ++analyticsRequest;
-      var data = await fetchAnalyticsData(currentRange);
-      if (request !== analyticsRequest || state.route !== 'analytics') return;
+      const request = ++analyticsRequest;
+      const liveRequest = () => request === analyticsRequest && page.isConnected && state.route === 'analytics' && !live.hidden;
+      status.textContent = zh ? '正在读取操作记录…' : 'Loading activity…';
+      let data;
+      try {
+        [data] = await Promise.all([fetchAnalyticsData(currentRange), loadChartLibrary()]);
+      } catch (_) { data = null; }
+      if (!liveRequest()) return;
       fetchedData = data;
       if (!data) { document.getElementById('ana-data-status').textContent = zh ? '数据读取失败，请刷新重试；当前数字不可用于核对。' : 'Data failed to load. Refresh before using these totals.'; return; }
-      document.getElementById('ana-data-status').textContent = zh ? '统计已记录的操作次数；重复使用会累加，共享账号不区分同事；源文件外链按点击计数。' : 'Recorded actions; repeated uses count separately and shared accounts do not identify individuals.';
+      document.getElementById('ana-data-status').textContent = zh ? '日常记录含登录、上传和补录，生图单列。共享账号无法区分人数，外链下载按点击计。年度业务口径见年报。' : 'Includes logins, uploads and restored events. Generation is counted separately. Shared accounts do not identify individuals.';
       // 生图埋点单独统计，不混入通用操作事件（总操作/活跃/分布的口径保持不变）
       var events = ((data && data.events) ? data.events : []).filter(function(e) { return e.event_type !== 'imagegen'; });
       var effectiveEvents = excludeAdmin ? events.filter(function(e) { return !analyticsIsAdmin(e, data && data.accounts); }) : events;
@@ -20626,6 +20697,7 @@ function libraryTagsForForm(formData, kind) {
         var src = (e.source_file_id && sourceMap[e.source_file_id]) ? sourceMap[e.source_file_id] : null;
         var assetName = src ? (src.title || src.source_filename || '?') : '';
         var action = actionLabels[e.event_type] || e.event_type;
+        if (e.meta?.recovery_batch) action += zh ? '（补录）' : ' (restored)';
         var color = actionColors[e.event_type] || '#64748b';
         var accountName = analyticsAccountName(e, data.accounts);
         var initial = escapeHtml(accountName.charAt(0).toUpperCase());
@@ -20701,6 +20773,7 @@ function libraryTagsForForm(formData, kind) {
       var clearBtn = document.getElementById('ana-btn-clear');
       if (clearBtn) {
         clearBtn.addEventListener('click', async function() {
+          if (live.hidden) return;
           if (!confirm(zh ? '确定删除当前时间范围内你的所有操作记录？此操作不可恢复。' : 'Delete all your event records in this date range? This cannot be undone.')) return;
           if (!state.supabase) return;
           var startDate = new Date();
@@ -20721,10 +20794,40 @@ function libraryTagsForForm(formData, kind) {
       }
     }
 
-    // ===== 初始化 =====
-    destroyCharts();
-    await renderAll();
+    async function selectView(mode) {
+      const showAnnual = showReport && mode === 'annual';
+      const request = ++analyticsRequest;
+      ++top10Request;
+      destroyCharts();
+      live.hidden = showAnnual;
+      annual.hidden = !showAnnual;
+      status.hidden = showAnnual;
+      viewSwitch.querySelectorAll('button').forEach(btn =>
+        btn.setAttribute('aria-pressed', String(btn.dataset.view === mode)));
+      if (!showAnnual) return renderAll();
+      const current = () => page.isConnected && state.route === 'analytics' && request === analyticsRequest;
+      annual.innerHTML = '<div class="ana-empty" role="status">' + (zh ? '正在核对年度数据…' : 'Loading annual report…') + '</div>';
+      try {
+        const response = await fetch('/api/analytics-report', {
+          cache: 'no-store', headers: window.VFAccountAccess.headers(),
+          signal: AbortSignal.timeout(20000)
+        });
+        if (!response.ok) throw new Error('Report unavailable');
+        const data = await response.json();
+        if (current()) annual.innerHTML = annualAnalyticsMarkup(data, zh);
+      } catch (_) {
+        if (!current()) return;
+        annual.innerHTML = '<div class="ar-panel" role="alert">' + (zh ? '年报暂时无法读取。可重试，或切换到日常统计。' : 'Report unavailable. Retry or switch to rolling activity.') +
+          ' <button type="button" class="ana-filter-btn">' + (zh ? '重试' : 'Retry') + '</button></div>';
+        annual.querySelector('button').onclick = () => selectView('annual');
+      }
+    }
+
     bindEvents();
+    viewSwitch.querySelectorAll('button').forEach(btn => {
+      btn.onclick = () => { if (btn.getAttribute('aria-pressed') !== 'true') void selectView(btn.dataset.view); };
+    });
+    await selectView(openReport ? 'annual' : 'live');
   }
 
   // ── 团队管理页：使用者名单区块（v666）──

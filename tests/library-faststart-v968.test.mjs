@@ -38,8 +38,8 @@ function makeAggPayload(overrides) {
 // ── ① index.html / JSZip 按需加载 ─────────────────────────────────────────────
 
 test('v968 版本号：app.js TOOL_UI_VERSION 与 index.html 5 处同步', () => {
-  assert.match(app, /const TOOL_UI_VERSION = '20261226-library-cold-v971';/);
-  const refs = indexHtml.match(/\?v=20261226-library-cold-v971/g) || [];
+  assert.match(app, /const TOOL_UI_VERSION = '20261226-analytics-review-v972';/);
+  const refs = indexHtml.match(/\?v=20261226-analytics-review-v972/g) || [];
   assert.equal(refs.length, 5, 'index.html 应有 5 处版本号');
 });
 

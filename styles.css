@@ -13243,3 +13243,55 @@ html body #app-shell.app-shell .sidebar .nav-item::after {
 .panel .account-panel-head .account-row-actions {
   flex: 0 0 auto;
 }
+
+/* Annual and rolling views live inside the existing admin dashboard. */
+#analytics-page :is(#ana-annual, #ana-live, #ana-data-status, .ar-switch)[hidden] { display: none; }
+#analytics-page .ar-switch {
+  display: inline-flex; padding: 4px; gap: 4px; border-radius: 12px; margin: 0 0 20px;
+  background: #e6ecf1; max-width: 100%;
+}
+#analytics-page .ar-switch button {
+  font: inherit; font-size: 14px; font-weight: 600; color: #52657a; padding: 9px 19px;
+  border: 0; border-radius: 9px; background: transparent; cursor: pointer;
+}
+#analytics-page .ar-switch button[aria-pressed=true] { background: #fff; color: #0f2536; box-shadow: 0 2px 4px #19304014; }
+#ana-annual { display: grid; gap: 16px; font-variant-numeric: tabular-nums; min-width: 0; grid-template-columns: minmax(0,1fr); }
+#ana-annual .ar-title, #ana-annual .ar-pair { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+#ana-annual .ar-title { color: #53677c; font-size: 13px; }
+#ana-annual h2, #ana-annual h3 { margin: 0; color: var(--ana-text); font-weight: 650; }
+#ana-annual h2 { font-size: 21px; }
+#ana-annual h3, #ana-annual summary { font-size: 16px; font-weight: 650; }
+#ana-annual summary { cursor: pointer; }
+#ana-annual .ar-tiles, #ana-annual .ar-panels { display: grid; gap: 14px; grid-template-columns: repeat(5,minmax(0,1fr)); }
+#ana-annual .ar-panels { grid-template-columns: repeat(3,minmax(0,1fr)); }
+#ana-annual .ar-panel, #ana-annual .ar-tile {
+  border: 1px solid var(--ana-border); border-radius: 16px; box-shadow: var(--ana-shadow);
+  padding: 19px 21px; background: #fff; min-width: 0;
+}
+#ana-annual .ar-tile { display: flex; flex-direction: column; gap: 8px; font-size: 14px; font-weight: 600; }
+#ana-annual .ar-tile strong { font-size: 32px; letter-spacing: -.02em; line-height: 1.12; }
+#ana-annual .ar-tile:first-child { background: #0f514f; color: white; border-color: #0f514f; }
+#ana-annual .ar-tile:first-child small { color: #ddfff4; }
+#ana-annual p, #ana-annual small { font-size: 13px; font-weight: 400; color: #596d82; line-height: 1.55; margin: 9px 0 0; }
+#ana-annual small { margin-top: auto; }
+#ana-annual .ar-pair { font-size: 14px; padding: 10px 0; border-bottom: 1px solid #edf1f5; color: #4b6074; }
+#ana-annual .ar-pair b { font-size: 17px; color: #0b7169; }
+#ana-annual .ar-panel h3 + .ar-pair { margin-top: 6px; }
+#ana-annual .ar-scroll { overflow-x:auto; margin-top: 14px; }
+#ana-annual table { border-collapse: collapse; width: 100%; white-space: nowrap; }
+#ana-annual th, #ana-annual td { padding: 11px 14px; font-size: 14px; text-align: right; border-bottom: 1px solid #ecf0f4; }
+#ana-annual th { font-weight: 600; }
+#ana-annual th:first-child { text-align: left; }
+#ana-annual thead { background:#f3f6fa; color:#55677c; }
+#ana-annual section tbody tr:last-child { background:#effaf7; color:#0c6861; font-weight: 650; }
+@media (max-width:1150px) {
+  #ana-annual .ar-tiles { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  #ana-annual .ar-panel, #ana-annual .ar-tile { padding: 16px; }
+}
+@media (max-width:900px) {
+  #ana-annual .ar-panels { grid-template-columns: minmax(0,1fr); }
+  #ana-annual .ar-tiles { grid-template-columns: repeat(2,minmax(0,1fr)); gap:10px; }
+  #ana-annual .ar-tile:first-child { grid-column: 1/-1; }
+  #ana-annual .ar-tile strong { font-size: 28px; }
+  #analytics-page .ana-filter-group { flex-wrap: wrap; border-radius: 14px; }
+}
