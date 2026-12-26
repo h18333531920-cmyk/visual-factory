@@ -674,7 +674,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 .case-tag-ai-bulk:disabled { color: #c4b5d9; background: transparent; cursor: default; }
 /* v914 后台识别进度条：素材库页最顶上的一条细带，占位（非 fixed 覆盖），不挡检索栏。
    v925 起多了一行可展开的待识别清单 ⇒ 外层改成纵向排列（head 一行 + detail 一块）。 */
-.recognize-progress { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin: 10px 0 0; padding: 6px 10px; border: 1px solid #bae6fd; background: #f0f9ff; border-radius: 10px; font-size: 12px; line-height: 1.3; color: #075985; }
+.recognize-progress { display: flex; flex-direction: column; align-items: stretch; gap: 6px; max-width: 100%; min-width: 0; overflow: hidden; box-sizing: border-box; margin: 10px 0 0; padding: 6px 10px; border: 1px solid #bae6fd; background: #f0f9ff; border-radius: 10px; font-size: 12px; line-height: 1.3; color: #075985; }
 .recognize-progress[hidden] { display: none !important; }
 .recognize-progress-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .recognize-progress-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 999px; background: #0ea5e9; }
@@ -686,12 +686,12 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 /* v925 展开清单：内部滚动（上限 50 行由 JS 截断），不撑高整页 */
 .recognize-progress-toggle { flex: 0 0 auto; border: 1px solid #bae6fd; background: #fff; color: #0369a1; font-size: 11px; line-height: 1; padding: 3px 7px; border-radius: 6px; cursor: pointer; }
 .recognize-progress-toggle:hover { background: #e0f2fe; }
-.recognize-progress-detail { list-style: none; margin: 0; padding: 4px 0 0; border-top: 1px dashed #bae6fd; max-height: 216px; overflow-y: auto; overscroll-behavior: contain; }
-.recognize-progress-detail-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.recognize-progress-detail { list-style: none; margin: 0; padding: 4px 0 0; border-top: 1px dashed #bae6fd; max-height: 216px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; min-width: 0; }
+.recognize-progress-detail-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; }
 .recognize-progress-detail-thumb { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: #e0f2fe; overflow: hidden; }
 .recognize-progress-detail-img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .recognize-progress-detail-file { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #0c4a6e; }
-.recognize-progress-detail-project { flex: 0 0 auto; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #0369a1; }
+.recognize-progress-detail-project { flex: 0 0 auto; min-width: 0; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #0369a1; }
 .recognize-progress-detail-more { padding: 3px 0; color: #0369a1; opacity: .8; }
 @keyframes recognize-progress-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .recognize-progress[data-kind="running"] .recognize-progress-dot { animation: none; } }
@@ -974,7 +974,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261226-library-startup-v969';
+const TOOL_UI_VERSION = '20261226-tags-search-v970';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -1266,6 +1266,7 @@ let chartLibraryPromise = null;
     libraryBookmarkMemberIds: new Set(),
     libraryBookmarkGroups: [],
     previewAiTagsByPreviewId: new Map(),
+    libraryTagSnapshotReady: false,
     // DIY 回收站在真正清理云端前，先让父页素材库同步隐藏同一记录。
     librarySessionHiddenSourceIds: new Set(),
     libraryFavorites: new Set(),
@@ -2908,7 +2909,7 @@ let chartLibraryPromise = null;
                 <div class="search-history-list" id="search-history-list"></div>
               </div>
             </div>
-            <label class="library-ai-switch" title="${state.lang === 'zh' ? '开启后 AI 会联想相关词一起搜索' : 'AI expands your search with related terms'}">
+            <label class="library-ai-switch" title="${state.lang === 'zh' ? 'AI 联想相关词。关闭后仍会搜索已有标签、词表和近似词。' : 'Suggest related terms with AI. Existing tags, vocabulary and approximate matches remain searchable when off.'}">
               <input type="checkbox" id="library-ai-switch"${librarySearchExactOnly() ? '' : ' checked'}>
               <span class="library-ai-switch-track"><span class="library-ai-switch-thumb"></span></span>
               <span class="library-ai-switch-text">${state.lang === 'zh' ? 'AI 搜索' : 'AI'}</span>
@@ -3561,6 +3562,7 @@ let chartLibraryPromise = null;
 document.getElementById('library-ai-switch')?.addEventListener('change', event => {
 setLibrarySearchExactOnly(!event.target.checked);
 libraryExpansionLastQuery = null;
+filterLibraryCardsInPlace();
 applyLibraryQueryExpansion(state.libraryFilters.query);
 applyLibraryFilterExpansion();   // v843：重开时为已选筛选值补联想；关闭时匹配助手自动回退精确语义
 });
@@ -3879,6 +3881,7 @@ applyLibraryFilterExpansion();   // v843：重开时为已选筛选值补联想�
     libraryExpansionRevalidated[aiQuery] = true;
     // v956：两种写法都问（规范词 + 原词），合并后的词条更全
     fetchLibraryExpansionAnswers(libraryExpansionQueryWords(q, aiQuery), token).then(function(data) {
+      if (librarySearchExactOnly() || state.session?.access_token !== token || isLibraryHydrationIncomplete()) return;
       // 静默重问：已经换词、或没拿到结果，就什么都不动（界面保持缓存那份）
       // v951：这里比的是**规范词**（原来比原词）—— 搜「桌子」时重问回来的结果，用户改成搜「table」
       // 也照样该生效：两次问的是同一个规范词、写的是同一个缓存键，没有理由不认。
@@ -4231,6 +4234,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   function applyLibraryQueryExpansion(query) {
     const q = String(query || '').trim();
+    // 换词、清空、命中缓存或关闭 AI 时，先让仍在途的上一次请求失效。
+    libraryExpansionRequestKey = '';
     if (!q || librarySearchExactOnly()) {
       libraryExpansionTerms = [];
       libraryExpansionTermsEn = {};
@@ -4265,14 +4270,17 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       libraryExpansionTermsEn = cached.termsEn || {};
       libraryExpansionRefreshing = false;
       libraryExpansionPendingQuery = '';
-      if (libraryExpansionLastQuery !== q) filterLibraryCardsInPlace();
+      const changed = libraryExpansionLastQuery !== q;
       libraryExpansionLastQuery = q;
+      if (changed) filterLibraryCardsInPlace();
       renderLibraryExpansionChips();
       // v898：缓存只负责"立刻显示"，后台再问一次；答得不一样就用新的替换（用户反馈：答错的词会一直错，直到手动点刷新）
       revalidateLibraryExpansionCache(q);
       return;
     }
     libraryExpansionLastQuery = q;
+    libraryExpansionTerms = [];
+    libraryExpansionTermsEn = {};
     const token = (state.session && state.session.access_token) || '';
     if (!token) return;
     const requestKey = q + ':' + Date.now();
@@ -4445,7 +4453,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   function libraryItemQueryMatchRank(item, query, expansionTerms) {
     const tokens = String(query).toLowerCase().split(/\s+/).filter(Boolean);
     if (!tokens.length) return 0;
-    const text = libraryItemSearchText(item);
+    const text = item.searchText ?? libraryItemSearchText(item);
     const terms = (expansionTerms || []).map(function(t) { return String(t || '').toLowerCase(); }).filter(Boolean);
     let exact = true;
     let soft = false;
@@ -4461,7 +4469,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       const hitByExpansion = terms.some(function(t) { return text.includes(t); });
       if (hitByExpansion) continue;
       // v954：精确层全落空后，软匹配兜底（只在 libraryQueryAllowSoft 打开时生效）
-      if (libraryQueryAllowSoft && softTokenHitsText(tokens[i], text)) { soft = true; continue; }
+      if ((libraryQueryAllowSoft || item.allowSoft) && softTokenHitsText(tokens[i], text)) { soft = true; continue; }
       return -1;
     }
     if (exact) return 0;
@@ -5040,9 +5048,12 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // 不按 experiment_key 过滤：那个 key 只是分区名，换 key 也不会漏读。
   async function loadPreviewAiTagsForSource(sourceId) {
     if (!state.supabase || !sourceId) return [];
+    const userId = state.session?.user?.id;
+    const generation = typeof libraryLoadGeneration === 'number' ? libraryLoadGeneration : 0;
     const result = await readPreviewAiTagsRows(function(select) {
       return state.supabase.from(CASE_PREVIEW_AI_TABLE).select(select).eq('source_file_id', sourceId);
     });
+    if (userId !== state.session?.user?.id || (typeof libraryLoadGeneration === 'number' && generation !== libraryLoadGeneration)) return [];
     result.rows.forEach(function(row) { state.previewAiTagsByPreviewId.set(row.preview_id, row); });
     if (result.rows.length) notePreviewAiTagsChanged();
     return result.rows;
@@ -5053,6 +5064,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // Supabase 单次请求会限制行数，所以每页 1000 行、用 .range() 循环到取不满一页为止。
   async function loadAllPreviewAiTags() {
     if (!state.supabase) return [];
+    const before = new Map(state.previewAiTagsByPreviewId);
     // v966：读的过程中如果换了账号 / 整库重读，旧账号的标签行一律丢弃，不能写进新账号的内存态
     const loadUser = String(state.session?.user?.id || '');
     const loadGeneration = typeof libraryLoadGeneration !== 'undefined' ? libraryLoadGeneration : 0;
@@ -5069,13 +5081,24 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       }, function(query) { return query.range(from, to); });
       // 这一页回来时账号 / 加载代次已经变了：后面也不读了，已读到的也不写
       if (!stillCurrent()) return rows;
-      result.rows.forEach(function(row) {
-        rows.push(row);
-        state.previewAiTagsByPreviewId.set(row.preview_id, row);
-      });
-      if (result.rows.length) notePreviewAiTagsChanged();
-      if (result.rows.length < PREVIEW_AI_TAGS_PAGE_SIZE) return rows;
+      if (previewAiTagsTableReady === false) {
+        state.libraryTagSnapshotReady = false;
+        return rows;
+      }
+      rows.push(...result.rows);
+      if (result.rows.length < PREVIEW_AI_TAGS_PAGE_SIZE) {
+        // 分页全部成功才更新搜索和进度共用的快照，读取期间的单图编辑和删除优先。
+        const live = state.previewAiTagsByPreviewId;
+        const next = new Map(rows.map(row => [row.preview_id, row]));
+        for (const [id, row] of live) if (before.get(id) !== row) next.set(id, row);
+        for (const id of before.keys()) if (!live.has(id)) next.delete(id);
+        state.previewAiTagsByPreviewId = next;
+        state.libraryTagSnapshotReady = true;
+        notePreviewAiTagsChanged();
+        return rows;
+      }
     }
+    state.libraryTagSnapshotReady = false;
     console.warn('逐图 AI 标签已读到分页上限（' + (PREVIEW_AI_TAGS_PAGE_SIZE * PREVIEW_AI_TAGS_MAX_PAGES) + ' 行），后面的行没有加载。');
     return rows;
   }
@@ -5106,21 +5129,11 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     return tags;
   }
 
-  /* ── v914 后台识别进度条（素材库页顶部细条）─────────────────────────────
-     腾讯云服务器上每 5 分钟跑一批（就是 scripts/recognize-case-tags.mjs 挂在服务器上），
-     一批十几秒就结束 ⇒ 只认 running 的话绝大多数时间条是空的，看不出"还有多少活"。
-     所以三种状态：① running（库里有 status='running' 的行，带项目名）
-     ② queued（没有 running，但还有物料没有 status='success' 的逐图标签行，带剩余张数）
-     ③ 其余 → 整条隐藏。
-     状态只能来自数据库：数据复用素材库已经加载的那两份（state.libraryPreviews /
-     state.previewAiTagsByPreviewId），轮询时重读逐图标签行（loadAllPreviewAiTags()，不新增端点）。
-     v925：光说"还剩 N 张"用户看不出**是哪一张、属于哪个项目** ⇒ queued 态再算一份待识别清单
-     （items：文件名 + 项目名），文案里列前 3 张，点开看全部（内部滚动、上限 50 行）。
-     清单同样只从上面那两份已加载数据里算，不新增端点、不额外发请求。 */
+  /* 标签进度复用已读完的案例预览与逐图标签。queued 是前端推算的待识别量，
+     不是服务端作业队列。顶部仅显示短提示，按需展开项目名与文件名。 */
   const RECOGNIZE_PROGRESS_POLL_MS = 20000;   // ≥15 秒；只在素材库页跑，不做全站轮询
   const RECOGNIZE_PROGRESS_HIDDEN_KEY = 'vf_recognize_progress_hidden_v1';
   const RECOGNIZE_PROGRESS_EXPANDED_KEY = 'vf_recognize_progress_expanded_v1';
-  const RECOGNIZE_PROGRESS_TEXT_LIMIT = 3;    // v925 文案里最多列 3 张，其余折成「还有 N 张」
   const RECOGNIZE_PROGRESS_ITEM_LIMIT = 50;   // v925 展开清单最多画 50 行（再多写一句「仅显示前 50 条」）
   // 与 scripts/recognize-case-tags.mjs 的 NON_IMAGE_EXTENSIONS 同口径：
   // 这些后缀脚本一律跳过（源文件 / 矢量图 / 压缩包 / 字体，以及 m4v/avi/mkv 这几种本轮不抽帧的容器），
@@ -5168,9 +5181,11 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     });
     if (!titleById.size) return idle;
     const statusByPreview = new Map();
+    const keysByPreview = new Map();
     rows.forEach(function(row) {
       if (!row || row.preview_id == null) return;
       statusByPreview.set(String(row.preview_id), String(row.status || ''));
+      if (row.content_key) keysByPreview.set(String(row.preview_id), row.content_key);
     });
     // ① 正在识别：库里存在 running 行（判定只看这一列本身；项目名能查到就带上，查不到就匿名显示）。
     // v925：那一行的物料在本页数据里找得到时，顺手把文件名也带上；找不到就只报项目名（不硬做）。
@@ -5199,7 +5214,9 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       if (!titleById.has(String(preview.source_file_id || ''))) return;
       if (!String(preview.preview_path || '')) return;      // 字体卡之类的虚拟预览不算物料
       if (recognizeProgressSkipExtension(preview)) return;  // 源文件/矢量图：脚本直接跳过（v917 起 gif/mp4/mov/webm 会抽帧识别 ⇒ 算剩余）
-      if (statusByPreview.get(String(preview.id)) === 'success') return;
+      const contentKey = keysByPreview.get(String(preview.id));
+      const stale = contentKey && !casePreviewAiContentKeyUnchanged(contentKey, preview);
+      if (!stale && statusByPreview.get(String(preview.id)) === 'success') return;
       remaining += 1;
       pending.push({
         previewId: String(preview.id),
@@ -5235,34 +5252,26 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     return (lang === 'en' ? ('"' + title + '" ') : ('「' + title + '」')) + filename;
   }
 
+  // v970：顶部只留一行短文案（不列文件名/项目名，也不断言后端已入队）；
+  // 项目名与文件名全部收进点开后的详情清单。
   function recognizeProgressText(info, lang) {
     const en = lang === 'en';
     if (!info || !info.visible) return '';
     if (info.kind === 'running') {
-      // 保持 v914 的老文案（zh 的「」前不加空格、en 的引号前有空格），只在已知文件名时追加
-      const head = en ? 'Background analysis in progress' : '后台识别中';
-      const title = String(info.projectTitle || '');
-      const filename = String(info.filename || '');
-      if (title) return head + (en ? (' · "' + title + '"') : (' ·「' + title + '」')) + (filename ? (en ? ' ' : '') + filename : '');
-      if (filename) return head + ' · ' + filename;
-      return en ? 'Background analysis in progress…' : '后台识别中 · 正在分析物料…';
+      return en ? 'AI tagging in progress' : 'AI 标签识别中';
     }
-    const head = en
-      ? ('Background analysis queued · ' + info.remaining + ' left')
-      : ('后台识别排队中 · 还剩 ' + info.remaining + ' 张');
-    const items = Array.isArray(info.items) ? info.items : [];
-    const labels = items.slice(0, RECOGNIZE_PROGRESS_TEXT_LIMIT)
-      .map(function(item) { return recognizeProgressItemLabel(item, lang); })
-      .filter(Boolean);
-    if (!labels.length) return head;
-    // zh 的「」紧跟着分隔符（·「项目名」文件名，与 v914 的 running 文案同风格）；en 的引号前留空格
-    let text = head + (en ? ' · ' : ' ·') + labels.join(en ? ', ' : '、');
-    const rest = info.remaining - labels.length;
-    if (rest > 0) text += en ? (' · ' + rest + ' more') : (' · 还有 ' + rest + ' 张');
-    return text;
+    return en
+      ? ('AI tags · ' + info.remaining + ' pending')
+      : ('AI 标签 · ' + info.remaining + ' 张待识别');
   }
 
   function recognizeProgressInfo() {
+    // 首屏命中预览缓存时，标签可能仍在分页加载，不能据此推断待识别量。
+    const failed = state.libraryHydrationFailed || [];
+    if (state.libraryTagSnapshotReady === false || state.libraryHydrationPromise ||
+        failed.includes('previews') || failed.includes('aiTags')) {
+      return { visible: false, kind: 'loading', remaining: 0, items: [] };
+    }
     return recognizeProgressState({
       previews: state.libraryPreviews,
       tagRows: state.previewAiTagsByPreviewId,
@@ -5322,16 +5331,28 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     });
   }
 
+  // v970：展开清单的行 —— queued 用待识别清单（状态层已限 50 条）；
+  // running 没有清单，就把当前项目的项目名与文件名放进详情（顶部不再显示）。
+  function recognizeProgressDetailItems(info) {
+    const items = Array.isArray(info && info.items) ? info.items : [];
+    if (items.length) return items;
+    if (info && info.kind === 'running' && (info.projectTitle || info.filename)) {
+      return [{ previewId: '', filename: String(info.filename || ''), projectTitle: String(info.projectTitle || '') }];
+    }
+    return [];
+  }
+
   // 展开后的清单：一行 = 缩略图 + 文件名 + 项目名（行本身不可点，第一版只做"看得到"）。
   function recognizeProgressDetailHtml(info, thumbUrls) {
-    const items = Array.isArray(info.items) ? info.items : [];
+    const items = recognizeProgressDetailItems(info);
     if (!items.length) return '';
     const rows = items.map(function(item, index) {
       const url = (thumbUrls && thumbUrls[index]) || '';
       const thumb = url
         ? '<img class="recognize-progress-detail-img" src="' + escapeAttr(url) + '" alt="" loading="lazy" decoding="async">'
         : '';
-      return '<li class="recognize-progress-detail-row">'
+      const label = recognizeProgressItemLabel(item, state.lang);
+      return '<li class="recognize-progress-detail-row" title="' + escapeAttr(label) + '">'
         + '<span class="recognize-progress-detail-thumb" aria-hidden="true">' + thumb + '</span>'
         + '<span class="recognize-progress-detail-file">' + escapeHtml(item.filename) + '</span>'
         + '<span class="recognize-progress-detail-project">' + escapeHtml(item.projectTitle) + '</span>'
@@ -5350,7 +5371,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // 缩略图 URL 是要等签名的，所以把"签好了几张"也算进签名：签名下来后会补画一次。
   function recognizeProgressSignature(info, expanded, thumbReady) {
     return [info.kind, info.remaining, expanded ? '1' : '0', state.lang, thumbReady,
-      (Array.isArray(info.items) ? info.items : []).map(function(item) { return item.previewId; }).join(',')].join('|');
+      String(info.projectTitle || ''), String(info.filename || ''),
+      (Array.isArray(info.items) ? info.items : []).map(item => JSON.stringify([item.previewId,item.filename,item.projectTitle])).join(',')].join('|');
   }
 
   // 画到顶部细条上；条不在 DOM（首页 / 别的页）就什么都不做。
@@ -5360,7 +5382,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     const info = recognizeProgressInfo();
     const hiddenKind = recognizeProgressHiddenKind();
     if (!info.visible) {
-      if (hiddenKind) rememberRecognizeProgressHidden('');
+      if (hiddenKind && info.kind !== 'loading') rememberRecognizeProgressHidden('');
       recognizeProgressRenderSignature = '';
       bar.hidden = true;
       bar.innerHTML = '';
@@ -5372,10 +5394,10 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       bar.innerHTML = '';
       return info;
     }
-    const items = Array.isArray(info.items) ? info.items : [];
-    const canExpand = items.length > 0;
+    const detailItems = recognizeProgressDetailItems(info);
+    const canExpand = detailItems.length > 0;
     const expanded = canExpand && recognizeProgressExpanded();
-    const thumbUrls = expanded ? recognizeProgressThumbUrls(items) : [];
+    const thumbUrls = expanded ? recognizeProgressThumbUrls(detailItems) : [];
     const thumbReady = thumbUrls.reduce(function(count, url) { return url ? count + 1 : count; }, 0);
     const signature = recognizeProgressSignature(info, expanded, thumbReady);
     if (!bar.hidden && recognizeProgressRenderSignature === signature) return info;
@@ -5437,6 +5459,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   async function refreshRecognizeProgress() {
     if (recognizeProgressRefreshing) return;
+    if (typeof state !== 'undefined' && (state.libraryHydrationPromise || state.libraryDataPromise)) return;
     recognizeProgressRefreshing = true;
     try {
       // v966：进度条在内存态已经空闲（没有 running、也没有排队）时，不再每 20 秒把整张标签表
@@ -5449,8 +5472,19 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         renderRecognizeProgress();
         return;
       }
+      const oldTags = typeof state !== 'undefined' ? state.previewAiTagsByPreviewId : null;
       await loadAllPreviewAiTags();
       renderRecognizeProgress();
+      // 轮询发现新标签时只重算正在使用这些标签的视图，避免闲置页面反复重绘。
+      if (oldTags && state.route === 'library' && state.libraryTagSnapshotReady &&
+          (state.libraryFilters.query || state.libraryFilters.selectedElements?.length)) {
+        const next = state.previewAiTagsByPreviewId;
+        const changed = oldTags.size !== next.size || Array.from(next).some(([id, row]) => {
+          const old = oldTags.get(id);
+          return !old || row.updated_at !== old.updated_at || row.status !== old.status;
+        });
+        if (changed) filterLibraryCardsInPlace();
+      }
     } catch (error) {
       console.warn('[recognize-progress] 刷新失败：' + ((error && error.message) || error));
     } finally {
@@ -7237,7 +7271,10 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         }
       }
       if (!loaded.aiTags && wants('aiTags')) {
-        tasks.push(runPart('aiTags', function() { return loadAllPreviewAiTags(); }));
+        tasks.push(runPart('aiTags', async function() {
+          await loadAllPreviewAiTags();
+          if (current() && state.libraryTagSnapshotReady === false) throw new Error('Incomplete tag data');
+        }));
       }
       if (!loaded.bookmarks && wants('bookmarks')) {
         tasks.push(runPart('bookmarks', function() { return loadLibraryBookmarkGroups(); }));
@@ -7271,6 +7308,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
             : null),
         loaded: { bookmarks: !!loaded.bookmarks, aiTags: !!loaded.aiTags }
       };
+      // 数据和失败标志已落定，立即刷新，不用等下一次轮询。
+      if (state.route === 'library' && typeof renderRecognizeProgress === 'function') renderRecognizeProgress();
       scheduleLibraryHydrationRerender(0);
       // 无论补齐成功与否都不再阻塞 DIY 预热（失败时不能把 DIY 永久拖住）
       scheduleStaticToolPrewarm();
@@ -7308,6 +7347,12 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   // 换账号时把上一位用户的素材库内存态整体作废（在途加载靠代次与用户校验作废）
   function resetLibraryStateForAccountSwitch() {
+    libraryExpansionRequestKey = '';
+    libraryExpansionLastQuery = null;
+    libraryExpansionPendingQuery = '';
+    libraryExpansionTerms = [];
+    libraryExpansionTermsEn = {};
+    state.libraryTagSnapshotReady = false;
     libraryLoadGeneration += 1;
     clearLibraryHydrationTimer();
     libraryHydrationRerenderDeferred = false;
@@ -8045,6 +8090,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       const loadUser = librarySessionUserId();
       const current = function() { return isLibraryLoadCurrent(generation, loadUser); };
       staleGuard = current;
+      state.libraryTagSnapshotReady = false;
+      if (state.route === 'library' && typeof renderRecognizeProgress === 'function') renderRecognizeProgress();
       // 新一轮整库加载：上轮遗留的「补齐失败」与计划作废
       state.libraryHydrationFailed = [];
       state.libraryHydrationPlan = null;
@@ -9913,9 +9960,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     if (!grid || !status) return;
     const queryRankById = new Map();
     const sourcesById = new Map(visibleLibrarySourcesForSession().map(source => [source.id, source]));
-    let filteredItems = (function buildLibraryItemsForQuery(expansionTerms) {
-      queryRankById.clear();
-      return state.libraryPreviews
+    // 三轮匹配始终共用同一份候选，联想和近似匹配只能放宽关键词。
+    const candidates = state.libraryPreviews
       .map(function(preview) {
         var src = sourcesById.get(preview.source_file_id);
         var bookmarkCoverPath = src && isBookmarkSource(src) ? libraryBookmarkCoverPreviewPath(src.id) : '';
@@ -9939,16 +9985,29 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       .filter(item => { var sel = state.libraryFilters.selectedStrategies || []; return !sel.length || sel.some(function(v) { return librarySourceMatchesFilterValue('strategy', item.source, v); }); })
       .filter(item => { var sel = state.libraryFilters.selectedElements || []; return !sel.length || sel.some(function(v) { return librarySourceMatchesFilterValue('element', item.source, v); }); })
       .filter(item => { var sel = state.libraryFilters.selectedFormats || []; return !sel.length || sel.some(function(v) { return librarySourceMatchesFilterValue('format', item.source, v); }); })
-      .filter(item => { var sel = state.libraryFilters.selectedQuantities || []; return !sel.length || sel.some(function(v) { return librarySourceMatchesFilterValue('quantity', item.source, v); }); })
-      .filter(item => {
-        if (!state.libraryFilters.query) return true;
+      .filter(item => { var sel = state.libraryFilters.selectedQuantities || []; return !sel.length || sel.some(function(v) { return librarySourceMatchesFilterValue('quantity', item.source, v); }); });
+    const projectTexts = new Map();
+    function buildLibraryItemsForQuery(expansionTerms) {
+      queryRankById.clear();
+      if (!state.libraryFilters.query) return candidates;
+      return candidates.filter(candidate => {
+        // 项目公共文本只拼一次；文件名仍逐图匹配，且只在本次渲染使用。
+        let item = candidate;
+        if (isCaseProject(candidate.source)) {
+          const source = candidate.source;
+          if (!projectTexts.has(source.id)) {
+            projectTexts.set(source.id, libraryItemSearchText({ source, preview: {} }));
+          }
+          item = {source, searchText: projectTexts.get(source.id) + ' ' + String(candidate.preview.preview_filename || '').toLowerCase()};
+        }
         const rank = libraryItemQueryMatchRank(item, state.libraryFilters.query, expansionTerms);
         if (rank < 0) return false;
         const prev = queryRankById.get(item.source.id);
         queryRankById.set(item.source.id, prev === undefined ? rank : Math.min(prev, rank));
         return true;
       });
-    })(/* v948 第一遍：只用「原词」——见下面 libraryQueryUsedExpansion 的说明 */[]);
+    }
+    let filteredItems = buildLibraryItemsForQuery([]);
     // v948：**查询分两遍** —— 第一遍只用「原词」（词表归一 / 中英 / 子类别映射都在这一层里），
     // 一个都没命中时，第二遍才把「库内关联标签」（浮窗里那批 AI 挑的）放进来兜底。
     // 起因（2026-10-15 真机实测）：AI 对「弹出」返回了 弹窗/头图/主页/横banner/会场tab… 8 个**物料类型**，
@@ -9956,51 +10015,20 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     // 反过来 AI 还没答完时又是 0 条（用户报的"搜不到"）。两遍法两头都治：
     // 精确有命中就只给精确的；精确零命中才用关联词兜底 ⇒ 「弹出」才能找到「弹窗」那 47 张物料。
     let libraryQueryUsedExpansion = false;
-    if (state.libraryFilters.query && !filteredItems.length && libraryExpansionTerms.length) {
-      const fallback = (function buildLibraryItemsForQuery(expansionTerms) {
-        queryRankById.clear();
-        return state.libraryPreviews
-          .map(function(preview) { return { preview: preview, source: sourcesById.get(preview.source_file_id) }; })
-          .filter(item => item.source)
-          .filter(item => {
-            const kind = libraryKindOfSource(item.source);
-            return state.libraryFilters.kind === 'all' || state.libraryFilters.kind === kind;
-          })
-          .filter(item => libraryItemQueryMatchRank(item, state.libraryFilters.query, expansionTerms) >= 0);
-      })(libraryExpansionTerms);
+    const related = !librarySearchExactOnly() && libraryExpansionLastQuery === String(state.libraryFilters.query || '').trim()
+      ? libraryExpansionTerms : [];
+    if (state.libraryFilters.query && !filteredItems.length && related.length) {
+      const fallback = buildLibraryItemsForQuery(related);
       if (fallback.length) {
         filteredItems = fallback;
         libraryQueryUsedExpansion = true;
       }
     }
-    // v954：**软匹配兜底** —— 精确层（原词/规范词/related/英文桥接）和 AI 关联词都没捞到东西时，
-    // 再放一层宽松匹配，而不是直接给用户一个 0 条。起因（用户口径）：「限制得太死了，一点软性的余地都没有，
-    // 随便改个字就啥也都不到了」。这一遍走**完整筛选链**（尊重库类型/各种筛选），命中排 rank 2（排在精确之后）。
     let libraryQueryUsedSoft = false;
     if (state.libraryFilters.query && !filteredItems.length) {
       libraryQueryAllowSoft = true;
       try {
-        const soft = (function buildLibraryItemsForQuery(expansionTerms) {
-          queryRankById.clear();
-          return state.libraryPreviews
-            .map(function(preview) {
-              var src = sourcesById.get(preview.source_file_id);
-              return { preview: preview, source: src };
-            })
-            .filter(item => item.source)
-            .filter(item => {
-              const kind = libraryKindOfSource(item.source);
-              return state.libraryFilters.kind === 'all' || state.libraryFilters.kind === kind;
-            })
-            .filter(item => librarySourceMatchesSelectedTags(item.source))
-            .filter(item => {
-              const rank = libraryItemQueryMatchRank(item, state.libraryFilters.query, expansionTerms);
-              if (rank < 0) return false;
-              const prev = queryRankById.get(item.source.id);
-              queryRankById.set(item.source.id, prev === undefined ? rank : Math.min(prev, rank));
-              return true;
-            });
-        })(libraryExpansionTerms);
+        const soft = buildLibraryItemsForQuery(related);
         if (soft.length) {
           filteredItems = soft;
           libraryQueryUsedSoft = true;
@@ -10009,9 +10037,13 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         libraryQueryAllowSoft = false;
       }
     }
-    // 精确命中的排在仅靠扩展词命中的前面（同一项目内任一物料精确命中就算精确；排序稳定，不打乱新图优先）
     filteredItems.sort(function(a, b) { return (queryRankById.get(a.source.id) || 0) - (queryRankById.get(b.source.id) || 0); });
-    state.libraryItems = groupFontLibraryItems(collapseCaseProjectItems(filteredItems));
+    // 项目召回和逐图选封面遵循同一套词表、子类、联想与软匹配规则。
+    const materialMatch = text => libraryItemQueryMatchRank(
+      { searchText: text, allowSoft: libraryQueryUsedSoft }, state.libraryFilters.query,
+      libraryQueryUsedExpansion || libraryQueryUsedSoft ? related : []
+    ) >= 0;
+    state.libraryItems = groupFontLibraryItems(collapseCaseProjectItems(filteredItems, materialMatch));
     if (state.libraryScrollToSource) {
       const target = findLibrarySourceLocation(state.libraryScrollToSource);
       if (target.index >= 0) state.libraryVisibleLimit = Math.max(state.libraryVisibleLimit, Math.ceil((target.index + 1) / LIBRARY_RENDER_STEP) * LIBRARY_RENDER_STEP);
@@ -16101,7 +16133,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // （平台、国家、活动主题等）；项目名和项目级元素标签仍不继承。搜索时它就是
   // 「项目里哪几张物料要铺开显示」的判据。关键词按空白分词，词与词是 AND，
   // 必须在同一张物料里全部命中，不许跨图拼凑。没有关键词一律不算命中。
-  function caseMaterialMatchesQuery(item, query, projectFixedText) {
+  function caseMaterialMatchesQuery(item, query, projectFixedText, matchText) {
     const preview = item && item.preview;
     if (!preview) return false;
     const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -16110,8 +16142,10 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       preview.material_type || '',
       preview.preview_filename || '',
       casePreviewAiTags(preview.id).join(' '),
+      typeof casePreviewAiEffectTags === 'function' ? casePreviewAiEffectTags(preview.id).join(' ') : '',
       projectFixedText || ''
     ].join(' ').toLowerCase();
+    if (matchText) return !!text.trim() && matchText(text);
     return !!text && tokens.every(function(token) { return text.includes(token); });
   }
   // 项目自身信息命中（v921）：只看「项目自己」的元数据，**绝不看项目里任何一张物料的逐图标签**。
@@ -16215,7 +16249,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   }
   // 网格里每个项目出一张卡片；有关键词时改为把项目里带该标签的物料各自铺开一张，
   // 一张都没命中的项目仍只出一张卡，封面跟随当前分类标签（搜索词是物料类型时优先跟随搜索词）
-  function collapseCaseProjectItems(items) {
+  function collapseCaseProjectItems(items, matchText) {
     const fallbackType = state.libraryFilters.tag2 || 'all';
     const query = state.libraryFilters.query;
     const queryType = caseCoverTypeFromQuery(query);
@@ -16241,7 +16275,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         const hits = items.filter(function(candidate) {
           return candidate.source.id === item.source.id
             && passTypeFilter(candidate.preview)
-            && caseMaterialMatchesQuery(candidate, query, projectFixedText);
+            && caseMaterialMatchesQuery(candidate, query, projectFixedText, matchText);
         });
         if (hits.length) {
           const hitItemByPreviewId = new Map();
@@ -16282,8 +16316,12 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       const typeValue = (queryType && projectMatchesType(item.source, queryType)) ? queryType : fallbackType;
       const pick = caseCoverFor(item.source, typeValue);
       if (!pick) return;
-      const coverItem = items.find(i => i.preview.id === pick.cover.id);
-      out.push({ source: item.source, preview: pick.cover, url: coverItem ? coverItem.url : '', thumbUrl: coverItem ? coverItem.thumbUrl : '', isCaseProjectCard: true });
+      let coverItem = items.find(i => i.preview.id === pick.cover.id);
+      if (state.libraryFilters.favorites && (!coverItem || !passTypeFilter(coverItem.preview))) {
+        coverItem = items.find(i => i.source.id === item.source.id && passTypeFilter(i.preview));
+        if (!coverItem) return;
+      }
+      out.push({ source: item.source, preview: coverItem ? coverItem.preview : pick.cover, url: coverItem ? coverItem.url : '', thumbUrl: coverItem ? coverItem.thumbUrl : '', isCaseProjectCard: true });
     });
     return out;
   }

@@ -184,16 +184,22 @@ function loadRenderer(options = {}) {
   return context;
 }
 
-test('v914 渲染：running ⇒ 细条可见、文案带项目名、带收起按钮', () => {
+test('v914 渲染：running ⇒ 细条可见、文案简短、带收起按钮；项目名/文件名只在详情里', () => {
   const context = loadRenderer();
   context.state.previewAiTagsByPreviewId = new Map([['p-b1', row('p-b1', 'src-b', 'running')]]);
   context.renderRecognizeProgress();
   const bar = context.__bar;
   assert.equal(bar.hidden, false, '有条在跑 ⇒ 亮出来');
   assert.equal(bar.dataset.kind, 'running');
-  assert.match(bar.innerHTML, /后台识别中 ·「开斋节大促」/);
+  assert.match(bar.innerHTML, /AI 标签识别中/);
+  assert.doesNotMatch(bar.innerHTML, /开斋节大促|ramadan-banner/, '顶部不列项目名/文件名');
   assert.match(bar.innerHTML, /data-recognize-progress-close/, '要有 × 收起');
   assert.match(bar.innerHTML, /recognize-progress-dot/);
+  assert.match(bar.innerHTML, /data-recognize-progress-toggle/, '可点开详情看是哪一项');
+  context.__stored.set('vf_recognize_progress_expanded_v1', '1');
+  context.renderRecognizeProgress();
+  assert.match(context.__bar.innerHTML, /recognize-progress-detail-project">开斋节大促</, '展开详情里显示项目名');
+  assert.match(context.__bar.innerHTML, /recognize-progress-detail-file">p-b1\.png</, '展开详情里显示文件名');
 });
 
 test('v914 渲染：queued ⇒ 显示还剩几张；无事 ⇒ 隐藏并清空', () => {
@@ -201,7 +207,7 @@ test('v914 渲染：queued ⇒ 显示还剩几张；无事 ⇒ 隐藏并清空',
   context.renderRecognizeProgress();
   assert.equal(context.__bar.hidden, false);
   assert.equal(context.__bar.dataset.kind, 'queued');
-  assert.match(context.__bar.innerHTML, /后台识别排队中 · 还剩 4 张/);
+  assert.match(context.__bar.innerHTML, /AI 标签 · 4 张待识别/);
   context.state.previewAiTagsByPreviewId = new Map(ALL_PREVIEWS.map((item) => [item.id, row(item.id, item.source_file_id, 'success')]));
   context.renderRecognizeProgress();
   assert.equal(context.__bar.hidden, true, '全识别完 ⇒ 整条隐藏');
@@ -212,7 +218,8 @@ test('v914 渲染：英文界面出英文；收起过的那一种状态不再亮
   const context = loadRenderer({lang: 'en'});
   context.state.previewAiTagsByPreviewId = new Map([['p-b1', row('p-b1', 'src-b', 'running')]]);
   context.renderRecognizeProgress();
-  assert.match(context.__bar.innerHTML, /Background analysis in progress · "开斋节大促"/);
+  assert.match(context.__bar.innerHTML, /AI tagging in progress/);
+  assert.doesNotMatch(context.__bar.innerHTML, /开斋节大促/, '英文界面顶部也不列项目名');
   // 模拟点了 ×：收起标记记的就是当时那一种状态
   context.__stored.set('vf_recognize_progress_hidden_v1', 'running');
   context.renderRecognizeProgress();
@@ -305,19 +312,20 @@ test('v914 边界：running 的项目名反查不到 ⇒ 仍然显示"识别中"
   }));
   assert.equal(info.kind, 'running');
   assert.equal(info.projectTitle, '');
-  assert.match(recognizeProgressText(info, 'zh'), /后台识别中/);
+  assert.match(recognizeProgressText(info, 'zh'), /AI 标签识别中/);
+  assert.doesNotMatch(recognizeProgressText(info, 'zh'), /项目名|文件名/);
 });
 
 /* ── 6) 文案中英双语 ───────────────────────────────────────────────────── */
 
 test('v914 文案：中英双语，跟 state.lang 走', () => {
   const {recognizeProgressText} = loadPure();
-  const running = {visible: true, kind: 'running', projectTitle: '夏日足球', remaining: 0};
-  assert.equal(recognizeProgressText(running, 'zh'), '后台识别中 ·「夏日足球」');
-  assert.equal(recognizeProgressText(running, 'en'), 'Background analysis in progress · "夏日足球"');
-  const queued = {visible: true, kind: 'queued', projectTitle: '', remaining: 42};
-  assert.equal(recognizeProgressText(queued, 'zh'), '后台识别排队中 · 还剩 42 张');
-  assert.equal(recognizeProgressText(queued, 'en'), 'Background analysis queued · 42 left');
+  const running = {visible: true, kind: 'running', projectTitle: '夏日足球', filename: '长文件名.png', remaining: 0};
+  assert.equal(recognizeProgressText(running, 'zh'), 'AI 标签识别中');
+  assert.equal(recognizeProgressText(running, 'en'), 'AI tagging in progress');
+  const queued = {visible: true, kind: 'queued', projectTitle: '', remaining: 42, items: [{previewId: 'p1', filename: '长文件名.png', projectTitle: '夏日足球'}]};
+  assert.equal(recognizeProgressText(queued, 'zh'), 'AI 标签 · 42 张待识别');
+  assert.equal(recognizeProgressText(queued, 'en'), 'AI tags · 42 pending');
   assert.equal(recognizeProgressText({visible: false, kind: 'idle', remaining: 0}, 'zh'), '');
   assert.equal(recognizeProgressText(null, 'en'), '');
 });
@@ -355,7 +363,7 @@ test('v914 接线：数据复用已加载的那两份，不新增端点、不新
   const refresh = slice('  async function refreshRecognizeProgress() {', '  function startRecognizeProgressPolling() {');
   assert.match(refresh, /await loadAllPreviewAiTags\(\);/, '重读逐图标签行（跟首屏同一个调用）');
   assert.doesNotMatch(refresh, /fetch\(/, '不打任何新接口');
-  assert.match(source, /function recognizeProgressInfo\(\) \{[\s\S]{0,300}?previews: state\.libraryPreviews,[\s\S]{0,200}?tagRows: state\.previewAiTagsByPreviewId,[\s\S]{0,200}?sources: state\.librarySources/,
+  assert.match(source, /function recognizeProgressInfo\(\) \{[\s\S]{0,800}?previews: state\.libraryPreviews,[\s\S]{0,200}?tagRows: state\.previewAiTagsByPreviewId,[\s\S]{0,200}?sources: state\.librarySources/,
     '素材库已经加载的三份数据直接用');
   assert.doesNotMatch(source.slice(source.indexOf('  function recognizeProgressInfo() {'), source.indexOf('  function recognizeProgressHiddenKind() {')), /fetch\(/);
   // 逐图标签行的读取列里必须有 status（本任务允许的读取列扩展；v914 核实过本来就有）
@@ -368,7 +376,7 @@ test('v914 接线：「× 收起」记 localStorage，状态换一种就重新�
   const render = slice('  function renderRecognizeProgress() {', '  let recognizeProgressCloseBound');
   assert.match(render, /data-recognize-progress-close/, '要有收起按钮');
   assert.match(render, /hiddenKind === info\.kind/, '收起的是"这一种状态"');
-  assert.match(render, /if \(!info\.visible\) \{\s*\n\s*if \(hiddenKind\) rememberRecognizeProgressHidden\(''\);/, '没事了就把收起标记清掉，下一轮还看得见');
+  assert.match(render, /if \(!info\.visible\) \{\s*\n\s*if \(hiddenKind && info\.kind !== 'loading'\) rememberRecognizeProgressHidden\(''\);/, '没事了就把收起标记清掉，下一轮还看得见');
   const bind = slice('  function bindRecognizeProgressClose() {', '  let recognizeProgressTimer = 0;');
   assert.match(bind, /rememberRecognizeProgressHidden\(/, '收起走统一的入口');
   const remember = slice('  function recognizeProgressHiddenKind() {', '  // 画到顶部细条上');
@@ -394,6 +402,6 @@ test('v914 别搞混：#library-status（列表上方那行计数）不许被这
 });
 
 test('v914 版本号（index.html 5 处 + app.js 1 处）', () => {
-  assert.equal((indexSource.match(/\?v=20261226-library-startup-v969/g) || []).length, 5);
-  assert.match(source, /const TOOL_UI_VERSION = '20261226-library-startup-v969'/);
+  assert.equal((indexSource.match(/\?v=20261226-tags-search-v970/g) || []).length, 5);
+  assert.match(source, /const TOOL_UI_VERSION = '20261226-tags-search-v970'/);
 });

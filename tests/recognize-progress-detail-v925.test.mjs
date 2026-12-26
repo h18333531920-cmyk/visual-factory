@@ -18,7 +18,7 @@ const indexSource = readFileSync(join(here, '..', 'index.html'), 'utf8');
 
 const PURE_START = '  const RECOGNIZE_PROGRESS_POLL_MS =';
 const PURE_END = '  function recognizeProgressInfo() {';
-const VERSION = '20261226-library-startup-v969';
+const VERSION = '20261226-tags-search-v970';
 
 function loadPure() {
   const start = source.indexOf(PURE_START);
@@ -26,7 +26,7 @@ function loadPure() {
   assert.ok(start > 0 && end > start, '纯逻辑片段必须切得出来');
   const context = vm.createContext({});
   return vm.runInContext(source.slice(start, end)
-    + '\n;({recognizeProgressState, recognizeProgressText, recognizeProgressItemLabel, RECOGNIZE_PROGRESS_TEXT_LIMIT, RECOGNIZE_PROGRESS_ITEM_LIMIT, RECOGNIZE_PROGRESS_EXPANDED_KEY})',
+    + '\n;({recognizeProgressState, recognizeProgressText, recognizeProgressItemLabel, RECOGNIZE_PROGRESS_ITEM_LIMIT, RECOGNIZE_PROGRESS_EXPANDED_KEY})',
   context, {filename: 'app-v925-progress-pure.js'});
 }
 
@@ -166,14 +166,15 @@ test('v925 刷新一致性：同一份库数据重算两遍（含清单）逐字
 
 /* ── 2) 纯函数：文案 ─────────────────────────────────────────────────────── */
 
-test('v925 文案：1 张就把那一张直接写出来', () => {
+test('v925 文案：只显示待识别张数，不列文件名/项目名', () => {
   const {recognizeProgressText} = loadPure();
   const info = {visible: true, kind: 'queued', remaining: 1, items: [{previewId: 'p-a1', filename: 'a.png', projectTitle: '夏日足球'}]};
-  assert.equal(recognizeProgressText(info, 'zh'), '后台识别排队中 · 还剩 1 张 ·「夏日足球」a.png');
-  assert.equal(recognizeProgressText(info, 'en'), 'Background analysis queued · 1 left · "夏日足球" a.png');
+  assert.equal(recognizeProgressText(info, 'zh'), 'AI 标签 · 1 张待识别');
+  assert.equal(recognizeProgressText(info, 'en'), 'AI tags · 1 pending');
+  assert.doesNotMatch(recognizeProgressText(info, 'zh'), /a\.png|夏日足球|排队/);
 });
 
-test('v925 文案：2~3 张全列出来，不带「还有 N 张」', () => {
+test('v925 文案：2~3 张也只显示简短数量（文件名/项目名收进详情）', () => {
   const {recognizeProgressText} = loadPure();
   const items = [
     {previewId: 'p-a1', filename: 'a.png', projectTitle: '夏日足球'},
@@ -181,41 +182,35 @@ test('v925 文案：2~3 张全列出来，不带「还有 N 张」', () => {
     {previewId: 'p-b2', filename: 'c.png', projectTitle: '开斋节大促'}
   ];
   const info = {visible: true, kind: 'queued', remaining: 3, items};
-  assert.equal(recognizeProgressText(info, 'zh'),
-    '后台识别排队中 · 还剩 3 张 ·「夏日足球」a.png、「开斋节大促」b.png、「开斋节大促」c.png');
-  assert.equal(recognizeProgressText(info, 'en'),
-    'Background analysis queued · 3 left · "夏日足球" a.png, "开斋节大促" b.png, "开斋节大促" c.png');
+  assert.equal(recognizeProgressText(info, 'zh'), 'AI 标签 · 3 张待识别');
+  assert.equal(recognizeProgressText(info, 'en'), 'AI tags · 3 pending');
 });
 
-test('v925 文案：多于 3 张 ⇒ 前 3 张 +「还有 N 张」（N = 剩余总数 − 列出的张数）', () => {
-  const {recognizeProgressState, recognizeProgressText, RECOGNIZE_PROGRESS_TEXT_LIMIT} = loadPure();
-  assert.equal(RECOGNIZE_PROGRESS_TEXT_LIMIT, 3, '文案里最多列 3 张');
+test('v925 文案：多于 3 张也不展开列名，文案只有简短数量且不断言已入队', () => {
+  const {recognizeProgressState, recognizeProgressText} = loadPure();
   const info = plain(recognizeProgressState({previews: manyPreviews(60), tagRows: [], sources: SOURCES}));
-  assert.equal(recognizeProgressText(info, 'zh'),
-    '后台识别排队中 · 还剩 60 张 ·「夏日足球」shot-0.jpg、「夏日足球」shot-1.jpg、「夏日足球」shot-2.jpg · 还有 57 张');
-  assert.equal(recognizeProgressText(info, 'en'),
-    'Background analysis queued · 60 left · "夏日足球" shot-0.jpg, "夏日足球" shot-1.jpg, "夏日足球" shot-2.jpg · 57 more');
+  assert.equal(recognizeProgressText(info, 'zh'), 'AI 标签 · 60 张待识别');
+  assert.equal(recognizeProgressText(info, 'en'), 'AI tags · 60 pending');
+  assert.doesNotMatch(recognizeProgressText(info, 'zh'), /排队|入队|shot-0|夏日足球|还有/);
 });
 
-test('v925 文案：项目名查不到就只写文件名；一条清单都没有时退回老文案（不出现空「」）', () => {
+test('v925 文案：项目名查不到就只写文件名；一条清单都没有时仍显示简短数量', () => {
   const {recognizeProgressText, recognizeProgressItemLabel} = loadPure();
   assert.equal(recognizeProgressItemLabel({filename: 'x.png', projectTitle: ''}, 'zh'), 'x.png');
   assert.equal(recognizeProgressItemLabel({filename: 'x.png', projectTitle: ''}, 'en'), 'x.png');
   assert.equal(recognizeProgressItemLabel({filename: '', projectTitle: '夏日足球'}, 'zh'), '「夏日足球」');
   const noItems = {visible: true, kind: 'queued', remaining: 4, items: []};
-  assert.equal(recognizeProgressText(noItems, 'zh'), '后台识别排队中 · 还剩 4 张');
-  assert.equal(recognizeProgressText(noItems, 'en'), 'Background analysis queued · 4 left');
+  assert.equal(recognizeProgressText(noItems, 'zh'), 'AI 标签 · 4 张待识别');
+  assert.equal(recognizeProgressText(noItems, 'en'), 'AI tags · 4 pending');
 });
 
-test('v925 文案：running 带文件名时追加，不带时保持 v914 原样', () => {
+test('v925 文案：running 只显示简短的「AI 标签识别中」，不列项目名/文件名', () => {
   const {recognizeProgressText} = loadPure();
-  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '夏日足球', filename: 'a.png'}, 'zh'),
-    '后台识别中 ·「夏日足球」a.png');
-  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '夏日足球', filename: 'a.png'}, 'en'),
-    'Background analysis in progress · "夏日足球" a.png');
-  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '夏日足球', filename: ''}, 'zh'), '后台识别中 ·「夏日足球」');
-  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '', filename: 'a.png'}, 'zh'), '后台识别中 · a.png');
-  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '', filename: ''}, 'zh'), '后台识别中 · 正在分析物料…');
+  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '夏日足球', filename: 'a.png'}, 'zh'), 'AI 标签识别中');
+  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '夏日足球', filename: 'a.png'}, 'en'), 'AI tagging in progress');
+  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '夏日足球', filename: ''}, 'zh'), 'AI 标签识别中');
+  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '', filename: 'a.png'}, 'zh'), 'AI 标签识别中');
+  assert.equal(recognizeProgressText({visible: true, kind: 'running', projectTitle: '', filename: ''}, 'zh'), 'AI 标签识别中');
   assert.equal(recognizeProgressText({visible: false, kind: 'idle', remaining: 0, items: []}, 'zh'), '');
 });
 
@@ -267,13 +262,15 @@ function loadRenderer(options = {}) {
 
 const countRows = (html) => (html.match(/recognize-progress-detail-row/g) || []).length;
 
-test('v925 渲染：折叠态 —— 文案带「项目名」文件名 + 有「详情」按钮，不画清单', () => {
+test('v925 渲染：折叠态 —— 顶部只有简短数量 + 有「详情」按钮，不列文件名/项目名、不画清单', () => {
   const context = loadRenderer();
   context.renderRecognizeProgress();
   const bar = context.__bar;
   assert.equal(bar.hidden, false);
   assert.equal(bar.dataset.kind, 'queued');
-  assert.match(bar.innerHTML, /后台识别排队中 · 还剩 4 张 ·「夏日足球」picks足球弹窗AR\.gif、「夏日足球」store-launch\.jpg、「开斋节大促」ramadan-banner\.png · 还有 1 张/);
+  assert.match(bar.innerHTML, /AI 标签 · 4 张待识别/);
+  assert.doesNotMatch(bar.innerHTML, /picks足球弹窗AR\.gif|store-launch\.jpg|ramadan-banner\.png|夏日足球|开斋节大促/, '顶部不列文件名/项目名');
+  assert.doesNotMatch(bar.innerHTML, /排队中/, '不断言后端已入队');
   assert.match(bar.innerHTML, /recognize-progress-toggle[^>]*>详情</, '有「详情」按钮');
   assert.match(bar.innerHTML, /aria-expanded="false"/);
   assert.doesNotMatch(bar.innerHTML, /data-recognize-progress-detail/, '没展开就不画清单');
@@ -332,14 +329,15 @@ test('v925 渲染：展开状态记 localStorage，重新渲染仍在；再点�
   assert.match(again.__bar.innerHTML, /data-recognize-progress-detail/, '刷新后仍是展开的（这是记 localStorage 的目的）');
 });
 
-test('v925 渲染：超过 50 条时清单只画 50 行并写「仅显示前 50 条」，文案里是「还有 57 张」', () => {
+test('v925 渲染：超过 50 条时清单只画 50 行并写「仅显示前 50 条」，顶部只显示简短数量', () => {
   const context = loadRenderer({state: {libraryPreviews: manyPreviews(60)}});
   context.renderRecognizeProgress();
+  assert.match(context.__bar.innerHTML, /AI 标签 · 60 张待识别/);
+  assert.doesNotMatch(context.__bar.innerHTML, /shot-0\.jpg|还有 57 张/);
   context.__click('[data-recognize-progress-toggle]');
   const bar = context.__bar;
   assert.equal(countRows(bar.innerHTML), 50, '上限 50 行');
   assert.match(bar.innerHTML, /仅显示前 50 条/);
-  assert.match(bar.innerHTML, /还有 57 张/, '文案里也要说清还剩多少');
   assert.match(bar.innerHTML, /shot-49\.jpg/);
   assert.doesNotMatch(bar.innerHTML, /shot-50\.jpg/, '第 51 条不画');
 });
@@ -348,22 +346,67 @@ test('v925 渲染：英文界面 —— 文案、按钮、上限提示都是英�
   const context = loadRenderer({lang: 'en', state: {libraryPreviews: manyPreviews(60)}});
   context.renderRecognizeProgress();
   const bar = context.__bar;
-  assert.match(bar.innerHTML, /Background analysis queued · 60 left · "夏日足球" shot-0\.jpg/);
+  assert.match(bar.innerHTML, /AI tags · 60 pending/);
+  assert.doesNotMatch(bar.innerHTML, /shot-0\.jpg|夏日足球/);
   assert.match(bar.innerHTML, /recognize-progress-toggle[^>]*>Details</);
   context.__click('[data-recognize-progress-toggle]');
   assert.match(bar.innerHTML, /recognize-progress-toggle[^>]*>Hide list</);
   assert.match(bar.innerHTML, /Showing first 50/);
 });
 
-test('v925 渲染：running 态没有清单可展开 ⇒ 不给「详情」按钮，三态表现与 v914 一致', () => {
+test('v925 渲染：running 顶部只有「AI 标签识别中」；项目名和文件名在展开详情里，仍保留关闭', () => {
   const context = loadRenderer();
   context.state.previewAiTagsByPreviewId = new Map([['p-b1', row('p-b1', 'src-b', 'running')]]);
   context.renderRecognizeProgress();
   const bar = context.__bar;
   assert.equal(bar.dataset.kind, 'running');
-  assert.match(bar.innerHTML, /后台识别中 ·「开斋节大促」ramadan-banner\.png/, 'v925 顺手把文件名也带上');
-  assert.doesNotMatch(bar.innerHTML, /recognize-progress-toggle/, '清单为空就不给展开入口');
+  assert.match(bar.innerHTML, /AI 标签识别中/);
+  assert.doesNotMatch(bar.innerHTML, /开斋节大促|ramadan-banner/, '顶部不列项目名/文件名');
   assert.match(bar.innerHTML, /data-recognize-progress-close/);
+  assert.match(bar.innerHTML, /recognize-progress-toggle[^>]*>详情</, '有详情入口可看是哪一项');
+  assert.doesNotMatch(bar.innerHTML, /data-recognize-progress-detail/, '折叠时不画详情');
+  context.__click('[data-recognize-progress-toggle]');
+  assert.equal(countRows(bar.innerHTML), 1, '详情里一行显示当前正在识别的项目/文件');
+  assert.match(bar.innerHTML, /recognize-progress-detail-project">开斋节大促</);
+  assert.match(bar.innerHTML, /recognize-progress-detail-file">ramadan-banner\.png</);
+});
+
+test('v925 渲染：running 但没有项目名/文件名可显示 ⇒ 不给详情按钮，顶部仍显示简短文案', () => {
+  const context = loadRenderer();
+  context.state.previewAiTagsByPreviewId = new Map([['p-x', row('p-x', 'src-unknown', 'running')]]);
+  context.renderRecognizeProgress();
+  const bar = context.__bar;
+  assert.equal(bar.dataset.kind, 'running');
+  assert.match(bar.innerHTML, /AI 标签识别中/);
+  assert.doesNotMatch(bar.innerHTML, /recognize-progress-toggle/);
+  assert.match(bar.innerHTML, /data-recognize-progress-close/);
+});
+
+test('v925 渲染：超长文件名/项目名不撑开顶部，详情里正确转义（不注入 HTML）', () => {
+  const escape = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  const longName = '超长文件名-' + '<img src=x onerror=1>'.repeat(4) + '-' + 'x'.repeat(200) + '.gif';
+  const context = loadRenderer();
+  context.escapeHtml = escape;
+  context.escapeAttr = escape;
+  context.state.libraryPreviews = [named('p-long', 'src-a', longName)];
+  context.state.librarySources = SOURCES;
+  context.state.previewAiTagsByPreviewId = new Map();
+  context.renderRecognizeProgress();
+  assert.match(context.__bar.innerHTML, /AI 标签 · 1 张待识别/);
+  assert.doesNotMatch(context.__bar.innerHTML, /超长文件名|img src=x/, '顶部不写长文件名');
+  context.__click('[data-recognize-progress-toggle]');
+  assert.ok(context.__bar.innerHTML.includes('&lt;img src=x onerror=1&gt;'), '详情里的文件名被 HTML 转义');
+  assert.ok(!context.__bar.innerHTML.includes('<img src=x'), '不注入真实 img');
+
+  const running = loadRenderer();
+  running.escapeHtml = escape;
+  running.escapeAttr = escape;
+  running.state.libraryPreviews = [named('p-b1', 'src-b', '<b>file</b>.png')];
+  running.state.previewAiTagsByPreviewId = new Map([['p-b1', row('p-b1', 'src-b', 'running')]]);
+  running.renderRecognizeProgress();
+  assert.match(running.__bar.innerHTML, /AI 标签识别中/);
+  running.__click('[data-recognize-progress-toggle]');
+  assert.ok(running.__bar.innerHTML.includes('&lt;b&gt;file&lt;/b&gt;.png'), 'running 详情的文件名也转义');
 });
 
 test('v925 渲染：「× 收起」仍可用（整条隐藏），收起不影响既有逻辑', () => {
@@ -402,20 +445,25 @@ test('v925 接线：20 秒轮询、只在素材库页 + 有会话时跑 —— v
   assert.match(source, /<section id="library-status" class="library-status/, '#library-status 那一行计数没被碰到');
 });
 
-test('v925 样式：清单内部滚动（有 max-height + overflow-y），细条本身仍不是 fixed', () => {
+test('v925 样式：清单内部滚动（有 max-height + overflow-y），细条本身仍不是 fixed；长名省略不撑宽', () => {
   const css = slice('.recognize-progress-detail {', '@keyframes recognize-progress-pulse');
   assert.match(css, /max-height:\s*\d+px/, '要有高度上限，50 行不许把整页撑开');
   assert.match(css, /overflow-y:\s*auto/, '超出就在清单内部滚');
   const head = slice('.recognize-progress { display: flex;', '.recognize-progress-dot {');
   assert.doesNotMatch(head, /position:\s*(fixed|absolute)/, '还是占位细条，不盖内容');
+  assert.match(head, /max-width:\s*100%/, '细条不超出容器宽度');
+  assert.match(head, /min-width:\s*0/);
+  assert.match(css, /\.recognize-progress-detail-row \{[^}]*min-width:\s*0/);
+  assert.match(css, /\.recognize-progress-detail-file \{[^}]*min-width:\s*0[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/);
+  assert.match(css, /\.recognize-progress-detail-project \{[^}]*min-width:\s*0[^}]*max-width:\s*38%[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/);
   assert.match(source, /\.recognize-progress-toggle \{/, '展开按钮要有样式');
   assert.match(source, /\.recognize-progress-detail-row \{/);
   assert.match(source, /\.recognize-progress-detail-img \{/);
 });
 
 test('v925 版本号六处同步（index.html 5 处 + app.js 1 处）', () => {
-  assert.equal((indexSource.match(/\?v=20261226-library-startup-v969/g) || []).length, 5);
-  assert.match(source, /const TOOL_UI_VERSION = '20261226-library-startup-v969'/);
+  assert.equal((indexSource.match(/\?v=20261226-tags-search-v970/g) || []).length, 5);
+  assert.match(source, /const TOOL_UI_VERSION = '20261226-tags-search-v970'/);
   assert.doesNotMatch(indexSource, /20261014-content-key-v924/);
   assert.doesNotMatch(source, /20261014-content-key-v924/);
 });
