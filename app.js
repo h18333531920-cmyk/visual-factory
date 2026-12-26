@@ -974,7 +974,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261226-tags-search-v970';
+const TOOL_UI_VERSION = '20261226-library-cold-v971';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -1336,7 +1336,7 @@ let chartLibraryPromise = null;
       if (!match) return '';
       try { return decodeURIComponent(match[1]); } catch (_error) { return match[1]; }
     };
-    return { enabled: param('vfPerf') === '1', legacy: param('vfLegacy') === '1', baseline: param('vfBaseline') === '1' };
+    return { enabled: param('vfPerf') === '1', legacy: param('vfLegacy') === '1', baseline: param('vfBaseline') === '1', cold: param('vfCold') === '1', noPack: param('vfNoPack') === '1' };
   })();
   const libraryPerfState = {
     marks: {},
@@ -1344,12 +1344,18 @@ let chartLibraryPromise = null;
     counts: { aggregateRequests: 0, mergedRequests: 0, aggregateFallbacks: 0, incrementalUpdates: 0, cacheWrites: 0, manifestChangedSources: 0, previewRowsRefetched: 0 },
     backend: { authMs: null, dataMs: null },
     // v968：阶段耗时（仅真实测量；未发生 / 未完成保持 null，面板显示 —）
-    stages: { appInit: null, sessionRestore: null, onlineAuth: null, signing: null, firstScreenImage: null }
+    stages: { appInit: null, sessionRestore: null, onlineAuth: null, signing: null, firstScreenImage: null },
+    // v971：冷启首屏包（实际复用预览/签名数量、可选包耗时或回退）
+    pack: { status: 'idle', previews: 0, signatures: 0, ms: null, reason: '' }
   };
   function libraryPerfEnabled() { return LIBRARY_PERF_FLAGS.enabled === true; }
   function libraryPerfLegacyMode() { return LIBRARY_PERF_FLAGS.legacy === true; }
   // ?vfBaseline=1：仅关闭 v968 新增的并行预取与首屏图片优化（供与 v967 对比）；vfLegacy 含义不变
   function libraryPerfBaselineMode() { return LIBRARY_PERF_FLAGS.baseline === true; }
+  // ?vfCold=1：仅本次绕过列表缓存与会话签名缓存读取/写回（不清空任何缓存），用于本地冷启动测量
+  function libraryPerfColdMode() { return LIBRARY_PERF_FLAGS.cold === true; }
+  // ?vfNoPack=1：仅关闭本轮冷启首屏包，供与 ?vfCold=1 对照
+  function libraryPerfNoPackMode() { return LIBRARY_PERF_FLAGS.noPack === true; }
   function libraryPerfNow() {
     return (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') ? performance.now() : Date.now();
   }
@@ -1402,6 +1408,36 @@ let chartLibraryPromise = null;
     libraryPerfState.backend[field] = Math.round(value);
     libraryPerfRenderPanel();
   }
+  function libraryPerfPackUpdate(info) {
+    if (!info || typeof info !== 'object') return;
+    const pack = libraryPerfState.pack;
+    if (info.state !== undefined) pack.status = String(info.state || '');
+    if (info.reason !== undefined) pack.reason = String(info.reason || '');
+    if (info.ms !== undefined && info.ms !== null && Number.isFinite(Number(info.ms))) pack.ms = Math.round(Number(info.ms));
+    libraryPerfRenderPanel();
+  }
+  function libraryPerfPackReuse(kind, amount) {
+    const value = Number(amount);
+    if (!Number.isFinite(value) || value <= 0) return;
+    const pack = libraryPerfState.pack;
+    if (kind === 'previews') pack.previews += value;
+    else if (kind === 'signatures') pack.signatures += value;
+    else return;
+    if (pack.status !== 'off') pack.status = 'used';
+    libraryPerfRenderPanel();
+  }
+  function libraryPerfPackLine() {
+    if (libraryPerfNoPackMode()) return '已关闭（vfNoPack=1）';
+    const pack = libraryPerfState.pack;
+    const msText = pack.ms === null || pack.ms === undefined ? '' : ' · 包 ' + Math.round(pack.ms) + ' ms';
+    if (pack.status === 'used') {
+      return '复用预览 ' + pack.previews + ' 条 / 复用签名 ' + pack.signatures + ' 个' + msText + (pack.reason ? ' · ' + pack.reason : '');
+    }
+    if (pack.status === 'fallback') {
+      return '回退' + (pack.reason ? '（' + pack.reason + '）' : '') + msText;
+    }
+    return '未请求' + msText + (pack.reason ? '（' + pack.reason + '）' : '');
+  }
   function libraryPerfPanelText() {
     const marks = libraryPerfState.marks;
     const stages = libraryPerfState.stages || {};
@@ -1439,6 +1475,7 @@ let chartLibraryPromise = null;
       '会话恢复        ' + fmt(stages.sessionRestore),
       '在线权限等待    ' + fmt(stages.onlineAuth),
       '列表预取        ' + (marks.prefetchUsed !== undefined ? '已复用' : '未复用'),
+      '首屏包          ' + libraryPerfPackLine(),
       '签名耗时（累计）' + fmt(stages.signing),
       '首屏图片阶段    ' + fmt(stages.firstScreenImage)
     ];
@@ -1477,6 +1514,7 @@ let chartLibraryPromise = null;
       counts: Object.assign({}, libraryPerfState.counts),
       backend: Object.assign({}, libraryPerfState.backend),
       stages: Object.assign({}, libraryPerfState.stages),
+      pack: Object.assign({}, libraryPerfState.pack),
       text: libraryPerfPanelText()
     };
   }
@@ -7383,6 +7421,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     if (typeof clearLibrarySignedUrlCacheForSession === 'function') clearLibrarySignedUrlCacheForSession();
     // v968：主聚合预取只属于当次已验证的用户/令牌，退出或换号立即作废
     if (typeof clearLibraryBootstrapPrefetch === 'function') clearLibraryBootstrapPrefetch();
+    // v971：冷启首屏包也只属于当前加载轮次/账号
+    if (typeof clearLibraryFirstPaintPack === 'function') clearLibraryFirstPaintPack();
   }
 
   // ── v967：本地持久化缓存（按环境 + 账号 + 权限修订隔离）────────────────────
@@ -7404,6 +7444,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   function libraryCacheIdentity() {
     if (libraryLegacyModeActive()) return null;
+    if (typeof libraryPerfColdMode === 'function' && libraryPerfColdMode()) return null; // ?vfCold=1 仅本次绕过列表缓存读写（不清空缓存）
     if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return null;
     const access = typeof window.VFAccountAccess.snapshot === 'function' ? window.VFAccountAccess.snapshot() : null;
     const userId = String((state.session && state.session.user && state.session.user.id) || '');
@@ -7718,6 +7759,38 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // 失败 / 鉴权失败 / 缺源字段 / 旧版对比模式时返回结构化失败，由 loadLibraryBootstrapLists 决定退回旧版。
   const LIBRARY_BOOTSTRAP_TIMEOUT_MS = 8000;
   const LIBRARY_BOOTSTRAP_REQUIRED_SOURCE_FIELDS = ['owner_name', 'owner_contact', 'project_note', 'download_link'];
+  const LIBRARY_COLD_START_HEADER = 'X-VF-Cold-Start';
+
+  // v971：主聚合冷启加速判定。只允许用 localStorage 的 key 是否存在做提示（绝不读取缓存内容）；
+  // 判断不准（无存储/环境未知/异常）时不带标头，跳过加速走正常读取。
+  function libraryColdStartCacheKeyHint() {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return false;
+      if (typeof localStorage.length !== 'number' || typeof localStorage.key !== 'function') return false;
+      const host = String((typeof location !== 'undefined' && location && location.hostname) || '');
+      const env = (host === 'asset-gallery-test.visual-factory.pages.dev' || host === 'localhost' || host === '127.0.0.1')
+        ? 'test'
+        : ((host === 'gccdesign.app' || host === 'visual-factory.pages.dev') ? 'production' : '');
+      if (!env) return false;
+      const prefixBase = typeof LIBRARY_LOCAL_CACHE_PREFIX === 'string' ? LIBRARY_LOCAL_CACHE_PREFIX : 'vf:library-cache:v967:';
+      const prefix = prefixBase + env + '|';
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (key && String(key).indexOf(prefix) === 0) return false;
+      }
+      return true;
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  function libraryFirstPaintPackEligible() {
+    if (typeof libraryLegacyModeActive === 'function' && libraryLegacyModeActive()) return false;
+    if (typeof libraryPerfBaselineMode === 'function' && libraryPerfBaselineMode()) return false;
+    if (typeof libraryPerfNoPackMode === 'function' && libraryPerfNoPackMode()) return false;
+    if (typeof libraryPerfColdMode === 'function' && libraryPerfColdMode()) return true;
+    return libraryColdStartCacheKeyHint();
+  }
 
   function libraryHasActiveSourceFilters() {
     const filters = state.libraryFilters || {};
@@ -7793,9 +7866,14 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return { ok: false, skipped: true };
     if (libraryLegacyModeActive()) return { ok: false, skipped: true };
     try {
-      const headers = prefetchContext && prefetchContext.headers
+      const baseHeaders = prefetchContext && prefetchContext.headers
         ? prefetchContext.headers
         : (typeof window.VFAccountAccess.headers === 'function' ? window.VFAccountAccess.headers() : {});
+      const headers = Object.assign({}, baseHeaders);
+      // v971：仅冷启（或 ?vfCold=1 测量）主聚合带标头；热启/旧对照/关闭包不带，保持热启不加重
+      if (typeof libraryFirstPaintPackEligible === 'function' && libraryFirstPaintPackEligible()) {
+        headers[LIBRARY_COLD_START_HEADER] = '1';
+      }
       // 默认只取四项列表聚合（绝不带清单）：聚合一成功就先用缓存预览出首卡
       const init = { headers: headers, credentials: 'same-origin', cache: 'no-store' };
       if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
@@ -7980,6 +8058,365 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     }
   }
 
+  // ── v971：冷启首屏包（同轮聚合携带的模板/图库完整预览与首屏签名）────────────
+  // 只有在线权限与 accessScope 核对一致后才采纳；仅在当前加载代次/用户/来源引用未变时复用，
+  // 不落 localStorage、不覆盖新上传；退出/换号/重载会清空。客户端不信任包内任意路径/URL：
+  // 预览行必须属于覆盖来源，签名路径必须由已覆盖来源的预览推导，URL 必须匹配当前 Supabase HTTPS origin
+  // 与 vf-library 的 /storage/v1/object/sign/ 路径且对应具体路径；否则整包回退旧查询。
+  let activeLibraryFirstPaintPack = null;
+  const LIBRARY_PACK_SMALL_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
+  const LIBRARY_PACK_IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'];
+
+  function clearLibraryFirstPaintPack() {
+    activeLibraryFirstPaintPack = null;
+  }
+
+  function libraryPackSessionUserId() {
+    if (typeof librarySessionUserId === 'function') return librarySessionUserId();
+    return String((state.session && state.session.user && state.session.user.id) || '');
+  }
+
+  function libraryPackPermissionFingerprint(access) {
+    if (!access || typeof access !== 'object') return '';
+    const features = Array.isArray(access.features) ? access.features.map(String).sort().join(',') : '';
+    return [
+      String(access.environment || ''),
+      String(access.revision || ''),
+      String(access.role || ''),
+      features,
+      access.maintenance ? 'm1' : 'm0'
+    ].join('|');
+  }
+
+  function libraryAccessScopeMatchesVerified(aggregate) {
+    if (!aggregate || !aggregate.accessScope) return false;
+    if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return false;
+    const verified = typeof window.VFAccountAccess.snapshot === 'function' ? window.VFAccountAccess.snapshot() : null;
+    const scope = aggregate.accessScope;
+    const sessionUserId = libraryPackSessionUserId();
+    return !!(verified && verified.status === 'active' && scope && scope.status === 'active'
+      && String(scope.userId || '') === String(verified.userId || '')
+      && String(verified.userId || '') === String(sessionUserId || '')
+      && libraryPackPermissionFingerprint(scope) === libraryPackPermissionFingerprint(verified));
+  }
+
+  function libraryCurrentAccessMatchesPack(pack) {
+    if (!pack) return false;
+    if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return false;
+    const snapshot = typeof window.VFAccountAccess.snapshot === 'function' ? window.VFAccountAccess.snapshot() : null;
+    if (!snapshot || snapshot.status !== 'active' || String(snapshot.userId || '') !== pack.loadUser) return false;
+    if (libraryPackPermissionFingerprint(snapshot) !== pack.permissions) return false;
+    return true;
+  }
+
+  // 与服务端 packSignablePathForRow 同一口径（客户端只用于校验包内签名路径是否可证明）
+  function libraryPackSafeRelativePath(path) {
+    if (typeof path !== 'string' || !path || path.length > 1024) return false;
+    if (path.charAt(0) === '/' || path.indexOf('\\') !== -1 || path.indexOf('?') !== -1 || path.indexOf('#') !== -1) return false;
+    if (/[\u0000-\u001f\u007f]/.test(path)) return false;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path)) return false;
+    if (/%2e|%2f|%5c/i.test(path)) return false;
+    const parts = path.split('/');
+    if (!parts.length) return false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index];
+      if (!part || part === '.' || part === '..' || part === '__proto__' || part === 'prototype' || part === 'constructor') return false;
+    }
+    let decoded = path;
+    for (let round = 0; round < 6; round += 1) {
+      let next;
+      try { next = decodeURIComponent(decoded); } catch (_error) { return false; }
+      if (/%2e|%2f|%5c/i.test(decoded)) return false;
+      if (next === decoded) break;
+      decoded = next;
+      if (!decoded || decoded.length > 1024) return false;
+      if (decoded.charAt(0) === '/' || decoded.indexOf('\\') !== -1 || decoded.indexOf('?') !== -1 || decoded.indexOf('#') !== -1) return false;
+      if (/[\u0000-\u001f\u007f]/.test(decoded)) return false;
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) return false;
+      const decodedParts = decoded.split('/');
+      if (decodedParts.length !== parts.length) return false;
+      for (let index = 0; index < decodedParts.length; index += 1) {
+        const part = decodedParts[index];
+        if (!part || part === '.' || part === '..' || part === '__proto__' || part === 'prototype' || part === 'constructor') return false;
+      }
+      if (round === 5) return false;
+    }
+    return true;
+  }
+
+  function libraryPackImagePath(path) {
+    return typeof path === 'string' && /\.(jpe?g|png|webp|gif|avif)$/i.test(path);
+  }
+
+  function libraryPackSmallPreviewAllowed(preview) {
+    const size = Number(preview && preview.preview_size_bytes);
+    return Number.isFinite(size) && size > 0 && size <= LIBRARY_PACK_SMALL_PREVIEW_MAX_BYTES;
+  }
+
+  function libraryPackSourceTags(source) {
+    return Array.isArray(source && source.tags) ? source.tags.map(String) : [];
+  }
+
+  function libraryPackSourceExtension(source) {
+    const explicit = String((source && source.source_ext) || '').replace(/^\./, '').toLowerCase();
+    if (explicit) return explicit;
+    const sourcePath = typeof (source && source.source_path) === 'string' ? source.source_path : '';
+    return sourcePath.indexOf('.') !== -1 ? sourcePath.split('.').pop().toLowerCase() : '';
+  }
+
+  function libraryPackSourcePathSet() {
+    const paths = new Set();
+    (state.librarySources || []).forEach(function(source) {
+      const raw = source && source.source_path;
+      if (typeof raw !== 'string' || !raw) return;
+      paths.add(raw);
+      try {
+        const decoded = decodeURIComponent(raw);
+        if (decoded) paths.add(decoded);
+      } catch (_error) {}
+    });
+    return paths;
+  }
+
+  function libraryPackSignablePathForRow(preview, source, sourcePaths) {
+    const tags = libraryPackSourceTags(source);
+    if (tags.includes('模板书签')) return '';
+    const blocked = function(path) { return !path || (sourcePaths && sourcePaths.has(path)); };
+    const acceptPreferred = function(path) {
+      return libraryPackSafeRelativePath(path) && libraryPackImagePath(path) && !blocked(path) ? path : '';
+    };
+    const acceptFallback = function(path) {
+      return libraryPackSmallPreviewAllowed(preview) && libraryPackSafeRelativePath(path) && libraryPackImagePath(path) && !blocked(path) ? path : '';
+    };
+    const previewPath = typeof preview.preview_path === 'string' ? preview.preview_path : '';
+    const previewId = preview.id === undefined || preview.id === null ? '' : String(preview.id);
+    const gif = preview.preview_mime_type === 'image/gif' || /\.gif$/i.test(previewPath) || /\.gif$/i.test(String(preview.preview_filename || ''));
+    if (gif) {
+      const base = previewPath.indexOf('/') !== -1 ? previewPath.replace(/\/[^/]+$/, '/') : '';
+      if (base && previewId && tags.includes('vf:gif-video:v1:' + previewId)) {
+        const poster = acceptPreferred(base + '_poster-' + previewId + '.jpg');
+        if (poster) return poster;
+      }
+      if (base && previewId && tags.includes('vf:gif-small:v2:' + previewId)) {
+        const small = acceptPreferred(base + '_small-' + previewId + '.gif');
+        if (small) return small;
+      }
+      return acceptFallback(previewPath);
+    }
+    const sourcePath = typeof source.source_path === 'string' ? source.source_path : '';
+    const sourceExt = libraryPackSourceExtension(source);
+    if (sourcePath && (LIBRARY_PACK_IMAGE_EXTENSIONS.includes(sourceExt) || tags.includes('vf:has-thumb:v1'))) {
+      const thumb = sourcePath.replace(/\/[^/]+$/, '/_thumb.jpg');
+      if (thumb && thumb !== sourcePath) {
+        const accepted = acceptPreferred(thumb);
+        if (accepted) return accepted;
+      }
+    }
+    if (previewPath && previewId && tags.includes('vf:has-preview-thumbs:v1')) {
+      const base = previewPath.indexOf('/') !== -1 ? previewPath.replace(/\/[^/]+$/, '/') : '';
+      if (base) {
+        const accepted = acceptPreferred(base + '_thumb-' + previewId + '.jpg');
+        if (accepted) return accepted;
+      }
+    }
+    return acceptFallback(previewPath);
+  }
+
+  function libraryPackSupabaseOrigin() {
+    try {
+      const base = (typeof window !== 'undefined' && window && window.VF_CONFIG && window.VF_CONFIG.supabaseUrl)
+        || (typeof config !== 'undefined' && config && config.supabaseUrl) || '';
+      if (!base) return '';
+      const parsed = new URL(String(base));
+      return parsed.protocol === 'https:' ? parsed.origin : '';
+    } catch (_error) { return ''; }
+  }
+
+  function libraryPackSignedUrlForPath(rawUrl, requestedPath) {
+    if (typeof rawUrl !== 'string' || !rawUrl) return '';
+    const expectedOrigin = libraryPackSupabaseOrigin();
+    if (!expectedOrigin) return '';
+    let parsed;
+    try { parsed = new URL(rawUrl); } catch (_error) { return ''; }
+    if (parsed.protocol !== 'https:' || parsed.origin !== expectedOrigin) return '';
+    if (parsed.username || parsed.password || parsed.hash) return '';
+    const prefix = '/storage/v1/object/sign/vf-library/';
+    if (!parsed.pathname.startsWith(prefix)) return '';
+    let signedObjectPath;
+    try { signedObjectPath = decodeURIComponent(parsed.pathname.slice(prefix.length)); } catch (_error) { return ''; }
+    if (signedObjectPath !== requestedPath) return '';
+    return parsed.href;
+  }
+
+  function libraryAdoptFirstPaintPack(aggregate) {
+    if (typeof clearLibraryFirstPaintPack === 'function') clearLibraryFirstPaintPack();
+    if (typeof libraryPerfNoPackMode === 'function' && libraryPerfNoPackMode()) {
+      if (typeof libraryPerfPackUpdate === 'function') libraryPerfPackUpdate({ state: 'off', reason: '' });
+      return;
+    }
+    if (typeof libraryLegacyModeActive === 'function' && libraryLegacyModeActive()) return;
+    if (typeof libraryPerfBaselineMode === 'function' && libraryPerfBaselineMode()) return;
+    const timing = aggregate && aggregate.timing;
+    const packMs = timing && timing.packMs !== undefined && timing.packMs !== null && Number.isFinite(Number(timing.packMs)) ? Number(timing.packMs) : null;
+    if (packMs !== null && typeof libraryPerfPackUpdate === 'function') libraryPerfPackUpdate({ ms: packMs });
+    const rejectPack = function(reason) {
+      if (typeof clearLibraryFirstPaintPack === 'function') clearLibraryFirstPaintPack();
+      const coldRequested = typeof libraryFirstPaintPackEligible === 'function' ? libraryFirstPaintPackEligible() : false;
+      if (typeof libraryPerfPackUpdate === 'function') {
+        libraryPerfPackUpdate({ state: coldRequested ? 'fallback' : 'idle', reason: coldRequested ? reason : '' });
+      }
+    };
+    const pack = aggregate && aggregate.firstPaint;
+    if (!pack || typeof pack !== 'object' || Array.isArray(pack)) {
+      const coldRequested = typeof libraryFirstPaintPackEligible === 'function' ? libraryFirstPaintPackEligible() : false;
+      if (typeof libraryPerfPackUpdate === 'function') {
+        libraryPerfPackUpdate({ state: coldRequested ? 'fallback' : 'idle', reason: coldRequested ? '无可用包' : '' });
+      }
+      return;
+    }
+    if (!Array.isArray(pack.sourceIds) || !Array.isArray(pack.rows)) { rejectPack('包格式不完整'); return; }
+    if (pack.signedUrls !== undefined && (!pack.signedUrls || typeof pack.signedUrls !== 'object' || Array.isArray(pack.signedUrls))) {
+      rejectPack('签名包格式无效');
+      return;
+    }
+    if (!libraryAccessScopeMatchesVerified(aggregate)) { rejectPack('权限未核对'); return; }
+    const liveSources = Array.isArray(state.librarySources) ? state.librarySources : [];
+    const liveById = new Map();
+    liveSources.forEach(function(source) {
+      if (source && source.id !== undefined && source.id !== null) liveById.set(String(source.id), source);
+    });
+    const covered = new Set();
+    const sourceRefs = new Map();
+    let malformed = false;
+    for (let index = 0; index < pack.sourceIds.length; index += 1) {
+      const rawId = pack.sourceIds[index];
+      if (typeof rawId !== 'string' && typeof rawId !== 'number') { malformed = true; break; }
+      const id = String(rawId);
+      if (!id || covered.has(id)) { malformed = true; break; }
+      const source = liveById.get(id);
+      if (!source) { malformed = true; break; }
+      covered.add(id);
+      sourceRefs.set(id, source);
+    }
+    if (malformed || !covered.size) { rejectPack('包来源不完整'); return; }
+    const rowsBySource = new Map();
+    covered.forEach(function(id) { rowsBySource.set(id, []); });
+    const rowIds = new Set();
+    for (let index = 0; index < pack.rows.length; index += 1) {
+      const row = pack.rows[index];
+      if (!row || typeof row !== 'object' || Array.isArray(row)
+        || row.id === undefined || row.id === null
+        || row.source_file_id === undefined || row.source_file_id === null) { malformed = true; break; }
+      const sid = String(row.source_file_id);
+      if (!covered.has(sid)) { malformed = true; break; }
+      const rid = String(row.id);
+      if (rowIds.has(rid)) { malformed = true; break; }
+      rowIds.add(rid);
+      rowsBySource.get(sid).push(row);
+    }
+    if (malformed) { rejectPack('包预览不完整'); return; }
+    const sourcePaths = libraryPackSourcePathSet();
+    const allowedPathsBySource = new Map();
+    const allowedPathToSources = new Map();
+    covered.forEach(function(id) {
+      const source = sourceRefs.get(id);
+      const paths = new Set();
+      (rowsBySource.get(id) || []).forEach(function(row) {
+        const path = libraryPackSignablePathForRow(row, source, sourcePaths);
+        if (!path) return;
+        paths.add(path);
+        if (!allowedPathToSources.has(path)) allowedPathToSources.set(path, new Set());
+        allowedPathToSources.get(path).add(id);
+      });
+      allowedPathsBySource.set(id, paths);
+    });
+    const signedUrls = {};
+    let signedUrlRejected = false;
+    if (pack.signedUrls !== undefined) {
+      const rawSignedUrls = pack.signedUrls;
+      const keys = Object.keys(rawSignedUrls);
+      for (let index = 0; index < keys.length; index += 1) {
+        const path = keys[index];
+        if (!libraryPackSafeRelativePath(path) || !allowedPathToSources.has(path)) { signedUrlRejected = true; break; }
+        const strictUrl = libraryPackSignedUrlForPath(rawSignedUrls[path], path);
+        if (!strictUrl) { signedUrlRejected = true; break; }
+        signedUrls[path] = strictUrl;
+      }
+    }
+    if (signedUrlRejected) { rejectPack('签名包非法'); return; }
+    const snapshot = typeof window !== 'undefined' && window && window.VFAccountAccess && typeof window.VFAccountAccess.snapshot === 'function'
+      ? window.VFAccountAccess.snapshot()
+      : null;
+    activeLibraryFirstPaintPack = {
+      generation: libraryLoadGeneration,
+      loadUser: libraryPackSessionUserId(),
+      permissions: libraryPackPermissionFingerprint(snapshot),
+      coveredSourceIds: covered,
+      sourceRefs: sourceRefs,
+      rowsBySource: rowsBySource,
+      allowedPathsBySource: allowedPathsBySource,
+      signedUrls: signedUrls,
+      signFailed: pack.signFailed === true,
+      appliedSignedPaths: new Set(),
+      usedSourceIds: new Set()
+    };
+    if (typeof libraryPerfPackUpdate === 'function') {
+      libraryPerfPackUpdate({ state: 'used', reason: pack.signFailed === true ? '首屏签名回退' : '' });
+    }
+  }
+
+  function libraryActiveFirstPaintPackForCurrentLoad() {
+    const pack = activeLibraryFirstPaintPack;
+    if (!pack) return null;
+    if (typeof libraryPerfNoPackMode === 'function' && libraryPerfNoPackMode()) return null;
+    if (typeof libraryLegacyModeActive === 'function' && libraryLegacyModeActive()) return null;
+    if (pack.generation !== libraryLoadGeneration) return null;
+    const loadUser = libraryPackSessionUserId();
+    if (!loadUser || pack.loadUser !== loadUser) return null;
+    if (!libraryCurrentAccessMatchesPack(pack)) return null;
+    return pack;
+  }
+
+  function libraryApplyFirstPaintPackSignedUrls(pack, sourceIds) {
+    if (!pack) return 0;
+    if (typeof libraryPerfNoPackMode === 'function' && libraryPerfNoPackMode()) return 0;
+    if (typeof libraryLegacyModeActive === 'function' && libraryLegacyModeActive()) return 0;
+    if (pack.generation !== libraryLoadGeneration) return 0;
+    const loadUser = libraryPackSessionUserId();
+    if (!loadUser || pack.loadUser !== loadUser) return 0;
+    if (!libraryCurrentAccessMatchesPack(pack)) return 0;
+    const liveSourceById = new Map();
+    (state.librarySources || []).forEach(function(source) {
+      if (source && source.id !== undefined && source.id !== null) liveSourceById.set(String(source.id), source);
+    });
+    const targetIds = Array.isArray(sourceIds)
+      ? sourceIds.map(String)
+      : Array.from(pack.coveredSourceIds || []);
+    const refreshBefore = Date.now() - 50 * 60 * 1000;
+    const signedAt = Date.now();
+    let applied = 0;
+    targetIds.forEach(function(id) {
+      // 只给“当前仍指向包内原始来源对象”的已覆盖来源应用签名；更新/删除后的来源不复用旧签名
+      if (!pack.sourceRefs || pack.sourceRefs.get(id) !== liveSourceById.get(id)) return;
+      const allowed = pack.allowedPathsBySource && pack.allowedPathsBySource.get(id);
+      if (!allowed || !allowed.size) return;
+      allowed.forEach(function(path) {
+        if (pack.appliedSignedPaths && pack.appliedSignedPaths.has(path)) return;
+        const url = pack.signedUrls && pack.signedUrls[path];
+        if (!url) return;
+        const strictUrl = libraryPackSignedUrlForPath(url, path);
+        if (!strictUrl) return;
+        if (state.libraryPreviewUrls[path] && Number(state.libraryPreviewUrlSignedAt[path] || 0) >= refreshBefore) return;
+        state.libraryPreviewUrls[path] = strictUrl;
+        state.libraryPreviewUrlSignedAt[path] = signedAt;
+        if (pack.appliedSignedPaths) pack.appliedSignedPaths.add(path);
+        applied += 1;
+      });
+    });
+    if (applied && typeof libraryPerfPackReuse === 'function') libraryPerfPackReuse('signatures', applied);
+    return applied;
+  }
+
   // 预取的活动选项已齐全时省去第二次读库。若有缺项或旧类别，仍由原流程核对所有行再补缺。
   function libraryActivityOptionsComplete(options) {
     const rows = options.filter(row => row.option_type === 'activity' || row.option_type === CASE_ACTIVITY_OPTION_TYPE);
@@ -7990,6 +8427,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   async function loadLibraryBootstrapLists(stillCurrent) {
     const current = typeof stillCurrent === 'function' ? stillCurrent : function() { return true; };
+    if (typeof clearLibraryFirstPaintPack === 'function') clearLibraryFirstPaintPack();
     const attemptedAggregate = !libraryLegacyModeActive() && !libraryHasActiveSourceFilters();
     const checkActivities = async () => {
       try { return await ensureCaseActivityOptions(); } catch (_error) { return false; }
@@ -8006,6 +8444,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         state.librarySources = aggregate.sources;
         state.libraryOptions = aggregate.options;
         state.libraryFavorites = new Set(aggregate.favorites.map(function(id) { return String(id); }));
+        // v971：在线权限与 accessScope 核对通过后才采纳同轮首屏包（供 loadLibraryPreviews 复用完整批次）
+        if (typeof libraryAdoptFirstPaintPack === 'function') libraryAdoptFirstPaintPack(aggregate);
         const catalogTask = aggregate.catalogFailed === true || typeof applyMaterialCatalogBootstrapRow !== 'function'
           ? Promise.resolve().then(function() { return refreshMaterialCatalogForCases(); }).catch(function() {})
           : Promise.resolve().then(function() {
@@ -8087,6 +8527,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       if (isLibraryCountPending()) setLibraryLoadingState(true, state.lang === 'zh' ? '正在读取分类和素材…' : 'Loading options and assets…');
       // v966：这一轮整库加载的代次；后面每个 await 回来都要核对，旧结果不能盖到新数据/新账号上
       const generation = ++libraryLoadGeneration;
+      if (typeof clearLibraryFirstPaintPack === 'function') clearLibraryFirstPaintPack();
       const loadUser = librarySessionUserId();
       const current = function() { return isLibraryLoadCurrent(generation, loadUser); };
       staleGuard = current;
@@ -8230,6 +8671,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   async function reloadLibraryData() {
     // v966：整库重读 = 新一代加载；上一轮的后台补齐与待重绘定时器都作废
+    if (typeof clearLibraryFirstPaintPack === 'function') clearLibraryFirstPaintPack();
     clearLibraryHydrationTimer();
     state.libraryHydrationPromise = null;
     state.libraryHydrationFailed = [];
@@ -8692,10 +9134,42 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       if (replace) { state.libraryPreviews = []; state.libraryItems = []; }
       return;
     }
+    // v971：在线权限与 accessScope 核对通过后的同轮首屏包——只复用「服务端完整返回且本地来源引用未变」的
+    // 项目批次；其余项目照旧走分页读取，字体卡/图片模板合成规则不变。
+    const activePack = typeof libraryActiveFirstPaintPackForCurrentLoad === 'function' ? libraryActiveFirstPaintPackForCurrentLoad() : null;
+    const packReusableRows = new Map();
+    if (activePack && activePack.coveredSourceIds && activePack.sourceRefs && activePack.rowsBySource) {
+      scopedSources.forEach(function(source) {
+        const id = String(source.id);
+        if (activePack.coveredSourceIds.has(id) && activePack.sourceRefs.get(id) === source) {
+          const rows = activePack.rowsBySource.get(id);
+          packReusableRows.set(id, Array.isArray(rows) ? rows : []);
+        }
+      });
+    }
     const ids = scopedSources.map(item => item.id);
     const previews = [];
-    const batches = await Promise.all(chunkArray(ids, SUPABASE_IN_BATCH_SIZE).map(async function(idBatch) {
+    const packRowObjects = new Set();
+    const batchResults = await Promise.all(chunkArray(ids, SUPABASE_IN_BATCH_SIZE).map(async function(idBatch) {
       const batchPreviews = [];
+      let fetchIds = idBatch;
+      if (packReusableRows.size) {
+        const remainingIds = [];
+        idBatch.forEach(function(id) {
+          const idStr = String(id);
+          if (packReusableRows.has(idStr)) {
+            (packReusableRows.get(idStr) || []).forEach(function(row) {
+              batchPreviews.push(row);
+              packRowObjects.add(row);
+            });
+          } else {
+            remainingIds.push(id);
+          }
+        });
+        if (remainingIds.length !== idBatch.length) fetchIds = remainingIds;
+      }
+      if (!fetchIds.length) return { rows: batchPreviews, fetched: 0 };
+      let fetched = 0;
       // v866：接口单次最多回 1000 行，项目一多物料会被悄悄截断（弹窗显示「素材 13」其实有 40 张），
       // 追加物料后按单项目重拉才露出真实数量。改成按页拉全，页内加 id 做稳定排序防止翻页漏行/重行。
       let from = 0;
@@ -8703,21 +9177,26 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         const { data, error } = await previewAwareQuery((full) => state.supabase
           .from('vf_asset_previews')
           .select(previewSelectFields(full))
-          .in('source_file_id', idBatch)
+          .in('source_file_id', fetchIds)
           .order('sort_order', { ascending: true })
           .order('id', { ascending: true })
           .range(from, from + LIBRARY_PREVIEW_PAGE_SIZE - 1));
         if (error) throw translateCaseSchemaError(error);
         const rows = data || [];
         batchPreviews.push(...rows);
+        fetched += rows.length;
         if (rows.length < LIBRARY_PREVIEW_PAGE_SIZE) break;
         from += LIBRARY_PREVIEW_PAGE_SIZE;
       }
-      return batchPreviews;
+      return { rows: batchPreviews, fetched };
     }));
-    batches.forEach(function(rows) { previews.push(...rows); });
+    let networkRowCount = 0;
+    batchResults.forEach(function(result) {
+      previews.push(...result.rows);
+      networkRowCount += Number(result.fetched) || 0;
+    });
     // v967：统计本次从服务端完整重读的预览行数（热启未变更项目为 0 条，性能面板直接可读）
-    if (previews.length && typeof libraryPerfCount === 'function') libraryPerfCount('previewRowsRefetched', previews.length);
+    if (networkRowCount && typeof libraryPerfCount === 'function') libraryPerfCount('previewRowsRefetched', networkRowCount);
     // 字体本身没有位图预览时，也要在素材库中生成一个虚拟卡片预览。
     // 这样旧字体资产和新上传字体都能以字体卡片的方式出现。
     const previewedSourceIds = new Set(previews.map(item => item.source_file_id));
@@ -8761,6 +9240,25 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     const incoming = changedSourceIds.size
       ? previews.filter(function(item) { return !changedSourceIds.has(String(item.source_file_id)); })
       : previews;
+    // 记录真正被本轮采用的包内素材与签名（不重复计数；来源引用变化/新增项目不会覆盖本地行）
+    const newlyUsedPackSourceIds = [];
+    if (activePack && activePack.usedSourceIds instanceof Set) {
+      packReusableRows.forEach(function(_rows, id) {
+        if (changedSourceIds.has(id) || !liveSourceById.has(id)) return;
+        if (activePack.usedSourceIds.has(id)) return;
+        activePack.usedSourceIds.add(id);
+        newlyUsedPackSourceIds.push(id);
+      });
+    }
+    if (newlyUsedPackSourceIds.length) {
+      const newSourceSet = new Set(newlyUsedPackSourceIds);
+      let reusedRows = 0;
+      incoming.forEach(function(item) {
+        if (packRowObjects.has(item) && newSourceSet.has(String(item.source_file_id))) reusedRows += 1;
+      });
+      if (reusedRows && typeof libraryPerfPackReuse === 'function') libraryPerfPackReuse('previews', reusedRows);
+      if (typeof libraryApplyFirstPaintPackSignedUrls === 'function') libraryApplyFirstPaintPackSignedUrls(activePack, newlyUsedPackSourceIds);
+    }
     const incomingIds = new Set(incoming.map(function(item) { return item.id; }));
     if (replace) {
       if (!changedSourceIds.size) {
@@ -8946,6 +9444,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   }
 
   function hydrateLibraryPreviewUrlCache() {
+    if (typeof libraryPerfColdMode === 'function' && libraryPerfColdMode()) return; // ?vfCold=1 仅本次不读会话签名缓存
     try {
       // 旧版未按用户隔离的签名缓存：一律清掉，绝不跨用户复用
       try { sessionStorage.removeItem(LIBRARY_SIGNED_URL_CACHE_KEY); } catch (_e) {}
@@ -8970,6 +9469,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   }
 
   function persistLibraryPreviewUrlCache() {
+    if (typeof libraryPerfColdMode === 'function' && libraryPerfColdMode()) return; // ?vfCold=1 仅本次不写会话签名缓存
     try {
       const owner = librarySignedUrlCacheOwner();
       if (!owner) return;
@@ -13223,6 +13723,53 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     `;
   }
 
+  // 封面可以先于完整预览拿到签名。点击时复用在途签名，加载完成后只更新当前弹窗。
+  let libraryDetailRead = 0;
+  async function loadLibraryDetailPreview(host, item) {
+    const serial = ++libraryDetailRead;
+    const user = state.session?.user?.id;
+    const current = () => host.isConnected && serial === libraryDetailRead && user === state.session?.user?.id;
+    const path = (isBookmarkSource(item.source) && libraryBookmarkCoverPreviewPath(item.source.id)) || item.preview.preview_path;
+    host.textContent = state.lang === 'zh' ? '正在加载完整预览…' : 'Loading full preview…';
+    host.classList.remove('is-preview-ready', 'is-preview-error');
+    host.classList.add('is-preview-loading');
+    let url = item.url;
+    try {
+      if (path && state.supabase && !state.localPreview) {
+        await signLibraryPreviewUrls([path]);
+        if (!current()) return;
+        url = state.libraryPreviewUrls[path];
+      }
+      if (!url) throw new Error('Missing preview');
+      const img = document.createElement('img');
+      img.alt = item.source.title || '';
+      img.decoding = 'async';
+      img.fetchPriority = 'high';
+      img.style.cssText = 'width:100%;height:auto;display:block';
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = url;
+      });
+      if (!current()) return;
+      img.className = 'library-progressive-image is-ready';
+      host.replaceChildren(img);
+      host.classList.remove('is-preview-loading');
+      host.classList.add('is-preview-ready');
+    } catch {
+      if (!current()) return;
+      if (path && url && state.libraryPreviewUrls[path] === url) state.libraryPreviewUrlSignedAt[path] = 0;
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'ghost-btn';
+      retry.textContent = state.lang === 'zh' ? '完整预览加载失败，点击重试' : 'Preview unavailable. Retry';
+      retry.onclick = () => { if (current()) void loadLibraryDetailPreview(host, item); };
+      host.classList.remove('is-preview-loading');
+      host.classList.add('is-preview-error');
+      host.replaceChildren(retry);
+    }
+  }
+
   function openLibraryDetailModal(previewId) {
     const item = libraryItemByPreviewId(previewId);
     if (!item) return;
@@ -13232,8 +13779,6 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     const canManage = canManageSource(source);
     const canSource = canDownloadSource();
     const tags = visibleLibraryTags(source);
-    const previewUrl = item.url || '';
-
     // Title
     const titleEl = document.getElementById('library-detail-title');
     if (titleEl) titleEl.textContent = source.title || (state.lang === 'zh' ? '素材详情' : 'Asset Details');
@@ -13241,10 +13786,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     // Preview image - clean, no buttons
     const previewEl = document.getElementById('library-detail-preview');
     if (previewEl) {
-      previewEl.innerHTML = previewUrl
-        ? `<img src="${escapeAttr(previewUrl)}" alt="${escapeAttr(source.title)}" decoding="async" class="library-progressive-image" style="width:100%;height:auto;display:block;">`
-        : `<span style="color:#94a3b8;font-size:14px;">${state.lang === 'zh' ? '预览生成中' : 'Preview loading...'}</span>`;
-		      prepareDecodedLibraryImages(previewEl);
+      void loadLibraryDetailPreview(previewEl, item);
 		      previewEl.scrollTop = 0;
 		      previewEl.onwheel = function(e) {
 		        var atTop = previewEl.scrollTop <= 0;
@@ -13304,6 +13846,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   }
 
   function closeLibraryDetailModal() {
+    libraryDetailRead += 1;
     const modal = document.getElementById('library-detail-modal');
     if (modal) modal.hidden = true;
     syncPageScrollLock();

@@ -4760,18 +4760,12 @@ html body #app-shell.app-shell[data-route="library"] .library-card .library-card
 
 .library-progressive-image {
   opacity: 0;
-  filter: blur(18px);
-  transform: scale(1.035);
-  transition:
-    opacity 220ms ease,
-    filter 460ms cubic-bezier(.2, .75, .25, 1),
-    transform 460ms cubic-bezier(.2, .75, .25, 1);
+  /* 资源一到就按实际比例显示，保留短淡入，不再对每张图做模糊和缩放。 */
+  transition: opacity 120ms ease;
 }
 
 .library-progressive-image.is-ready {
   opacity: 1;
-  filter: blur(0);
-  transform: scale(1);
 }
 
 .library-bookmark-template-placeholder {

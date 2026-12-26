@@ -6,6 +6,7 @@
 // 响应 no-store，带后端鉴权与数据查询耗时。
 import { accessContext, configFor, fail, publicAccess, reply } from '../_account-access.js';
 import { dataPlan } from '../_account-data-policy.js';
+import { restrictDataBody } from '../_account-data-policy.js';
 
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 20;
@@ -92,6 +93,366 @@ function manifestRow(row) {
   return { id: row && row.id, source_file_id: row && row.source_file_id, updated_at: row && row.updated_at };
 }
 
+// v971：冷启首屏包（仅主聚合 + X-VF-Cold-Start: 1）——最多 300 个非案例模板/图库标记源，
+// 按稳定顺序分批并行取完整预览批次（固定 previewSelectFields 字段），失败/截断的批次整批不返回；
+// 再从这批预览记录推导安全缩略图/显示预览路径，最多 48 条走既有 dataPlan + restrictDataBody 批量签名。
+const COLD_START_HEADER = 'X-VF-Cold-Start';
+const PACK_MAX_SOURCES = 300;
+const PACK_SOURCE_BATCH_SIZE = 100;
+const PACK_PREVIEW_PAGE_SIZE = 1000;
+const PACK_PREVIEW_MAX_PAGES = 5;
+const PACK_BUDGET_MS = 1200;
+const PACK_MAX_SIGNATURES = 48;
+const PACK_SIGN_EXPIRES_IN = 3600;
+const PACK_SMALL_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
+const PACK_LIBRARY_BUCKET = 'vf-library';
+const PACK_SIGNED_URL_PATH_PREFIX = '/storage/v1/object/sign/' + PACK_LIBRARY_BUCKET + '/';
+const PACK_PREVIEW_FIELDS = ['id', 'source_file_id', 'preview_path', 'preview_filename', 'preview_mime_type', 'preview_size_bytes', 'width', 'height', 'material_type', 'language', 'sort_order', 'created_at', 'updated_at'];
+const PACK_PREVIEW_SELECT = PACK_PREVIEW_FIELDS.join(',');
+const PACK_PREVIEW_PATH = '/rest/v1/vf_asset_previews?select=' + PACK_PREVIEW_SELECT + '&order=sort_order.asc,id.asc';
+const PACK_SIGN_PATH = '/storage/v1/object/sign/' + PACK_LIBRARY_BUCKET;
+const PACK_IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'];
+const PACK_GIF_TAG_PREFIX = 'vf:gif-small:v2:';
+const PACK_GIF_VIDEO_TAG_PREFIX = 'vf:gif-video:v1:';
+
+function chunkPackIds(items, size) {
+  const out = [];
+  for (let index = 0; index < items.length; index += size) out.push(items.slice(index, index + size));
+  return out;
+}
+
+function awaitWithin(promise, deadline) {
+  const remaining = deadline - Date.now();
+  if (!(remaining > 0)) return Promise.resolve({ timedOut: true });
+  return new Promise(resolve => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ timedOut: true });
+    }, remaining);
+    Promise.resolve(promise).then(value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ value });
+    }, error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ error });
+    });
+  });
+}
+
+function packPreviewRow(row, allowedSourceIds) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  if (row.id === undefined || row.id === null || row.source_file_id === undefined || row.source_file_id === null) return null;
+  if (allowedSourceIds && !allowedSourceIds.has(String(row.source_file_id))) return null;
+  const out = {};
+  for (const field of PACK_PREVIEW_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(row, field)) out[field] = row[field];
+  }
+  return out;
+}
+
+function packSourceTags(source) {
+  return Array.isArray(source && source.tags) ? source.tags.map(String) : [];
+}
+
+// 从本次授权源清单按固定顺序取非案例模板/图库标记源，最多 300 个
+function packCandidateSourceIds(sources) {
+  const ids = [];
+  const seen = new Set();
+  for (const source of Array.isArray(sources) ? sources : []) {
+    if (!source || source.id === undefined || source.id === null) continue;
+    const id = String(source.id);
+    if (!id || seen.has(id)) continue;
+    if (!/^[A-Za-z0-9_.:-]+$/.test(id)) continue;
+    const tags = packSourceTags(source);
+    if (!tags.includes('vf:kind:gallery') && !tags.includes('vf:kind:template')) continue;
+    if (tags.includes('vf:kind:source')) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= PACK_MAX_SOURCES) break;
+  }
+  return ids;
+}
+
+function isSafePackPath(path) {
+  if (typeof path !== 'string' || !path || path.length > 1024) return false;
+  if (path.startsWith('/') || path.includes('\\') || path.includes('?') || path.includes('#')) return false;
+  if (/[\u0000-\u001f\u007f]/.test(path)) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path)) return false; // 外链 / scheme / 盘符
+  if (/%2e|%2f|%5c/i.test(path)) return false; // 编码后的 ./.. 或斜杠直接拒绝
+  const parts = path.split('/');
+  if (!parts.length) return false;
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') return false;
+    if (part === '__proto__' || part === 'prototype' || part === 'constructor') return false;
+  }
+  let decoded = path;
+  for (let round = 0; round < 6; round += 1) {
+    let next;
+    try { next = decodeURIComponent(decoded); } catch (_error) { return false; }
+    if (/%2e|%2f|%5c/i.test(decoded)) return false;
+    if (next === decoded) break;
+    decoded = next;
+    if (!decoded || decoded.length > 1024) return false;
+    if (decoded.startsWith('/') || decoded.includes('\\') || decoded.includes('?') || decoded.includes('#')) return false;
+    if (/[\u0000-\u001f\u007f]/.test(decoded)) return false;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) return false;
+    const decodedParts = decoded.split('/');
+    if (decodedParts.length !== parts.length) return false; // 编码斜杠改变层级 = 越界
+    for (const part of decodedParts) {
+      if (!part || part === '.' || part === '..') return false;
+      if (part === '__proto__' || part === 'prototype' || part === 'constructor') return false;
+    }
+    if (round === 5) return false; // 反复编码不收敛 = 可疑，直接拒绝
+  }
+  return true;
+}
+
+function packImagePath(path) {
+  return typeof path === 'string' && /\.(jpe?g|png|webp|gif|avif)$/i.test(path);
+}
+
+function packSourceExtension(source, sourcePath) {
+  const explicit = String((source && source.source_ext) || '').replace(/^\./, '').toLowerCase();
+  if (explicit) return explicit;
+  return sourcePath.includes('.') ? sourcePath.split('.').pop().toLowerCase() : '';
+}
+
+function packSmallPreviewAllowed(preview) {
+  const size = Number(preview && preview.preview_size_bytes);
+  return Number.isFinite(size) && size > 0 && size <= PACK_SMALL_PREVIEW_MAX_BYTES;
+}
+
+// 与前端 libraryThumbnailPathForPreview 首屏优先路径一致：优先已有 _thumb / poster / 小动图标记，
+// fallback 的 preview_path 必须是小尺寸图片、安全相对且不等于任何源文件路径；绝不签源文件/模板 JSON/私有链接。
+function packSignablePathForRow(preview, source, sourcePaths) {
+  const tags = packSourceTags(source);
+  if (tags.includes('模板书签')) return ''; // 书签快照属私有内容，不签
+  const isBlockedSourcePath = path => !path || (sourcePaths && sourcePaths.has(path));
+  const acceptPreferred = path => (isSafePackPath(path) && packImagePath(path) && !isBlockedSourcePath(path) ? path : '');
+  const acceptFallbackPreview = path => (
+    packSmallPreviewAllowed(preview)
+    && isSafePackPath(path)
+    && packImagePath(path)
+    && !isBlockedSourcePath(path)
+      ? path
+      : ''
+  );
+  const previewPath = typeof preview.preview_path === 'string' ? preview.preview_path : '';
+  const previewId = preview.id === undefined || preview.id === null ? '' : String(preview.id);
+  const gif = preview.preview_mime_type === 'image/gif' || /\.gif$/i.test(previewPath) || /\.gif$/i.test(String(preview.preview_filename || ''));
+  if (gif) {
+    const base = previewPath.includes('/') ? previewPath.replace(/\/[^/]+$/, '/') : '';
+    if (base && previewId && tags.includes(PACK_GIF_VIDEO_TAG_PREFIX + previewId)) {
+      const poster = acceptPreferred(base + '_poster-' + previewId + '.jpg');
+      if (poster) return poster;
+    }
+    if (base && previewId && tags.includes(PACK_GIF_TAG_PREFIX + previewId)) {
+      const small = acceptPreferred(base + '_small-' + previewId + '.gif');
+      if (small) return small;
+    }
+    return acceptFallbackPreview(previewPath);
+  }
+  const sourcePath = typeof source.source_path === 'string' ? source.source_path : '';
+  const sourceExt = packSourceExtension(source, sourcePath);
+  if (sourcePath && (PACK_IMAGE_EXTENSIONS.includes(sourceExt) || tags.includes('vf:has-thumb:v1'))) {
+    const thumb = sourcePath.replace(/\/[^/]+$/, '/_thumb.jpg');
+    if (thumb && thumb !== sourcePath) {
+      const accepted = acceptPreferred(thumb);
+      if (accepted) return accepted;
+    }
+  }
+  if (previewPath && previewId && tags.includes('vf:has-preview-thumbs:v1')) {
+    const base = previewPath.includes('/') ? previewPath.replace(/\/[^/]+$/, '/') : '';
+    if (base) {
+      const accepted = acceptPreferred(base + '_thumb-' + previewId + '.jpg');
+      if (accepted) return accepted;
+    }
+  }
+  return acceptFallbackPreview(previewPath);
+}
+
+function packSignPaths(rows, sourceById, sourcePaths) {
+  const paths = [];
+  const seen = new Set();
+  for (const row of rows) {
+    if (paths.length >= PACK_MAX_SIGNATURES) break;
+    const source = sourceById.get(String(row.source_file_id));
+    if (!source) continue;
+    const path = packSignablePathForRow(row, source, sourcePaths);
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    paths.push(path);
+  }
+  return paths;
+}
+
+function packSourcePathSet(sources) {
+  const paths = new Set();
+  (Array.isArray(sources) ? sources : []).forEach(source => {
+    const raw = source && source.source_path;
+    if (typeof raw !== 'string' || !raw) return;
+    paths.add(raw);
+    try {
+      const decoded = decodeURIComponent(raw);
+      if (decoded) paths.add(decoded);
+    } catch (_error) {}
+  });
+  return paths;
+}
+
+// 签名 URL 严格限制为当前 Supabase 配置的 HTTPS origin + vf-library 的
+// /storage/v1/object/sign/ 路径，且解码后的对象路径必须与本次请求的路径完全一致。
+function packSignedUrlForPath(rawUrl, requestedPath, config) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return '';
+  let baseUrl;
+  try { baseUrl = new URL(String(config && config.url || '')); } catch (_error) { return ''; }
+  if (baseUrl.protocol !== 'https:') return '';
+  let parsed;
+  try {
+    if (/^https?:\/\//i.test(rawUrl)) {
+      parsed = new URL(rawUrl);
+    } else {
+      let relativePath = rawUrl;
+      if (relativePath.startsWith('/storage/v1/object/sign/')) relativePath = relativePath.slice('/storage/v1'.length);
+      if (!relativePath.startsWith('/object/sign/' + PACK_LIBRARY_BUCKET + '/')) return '';
+      parsed = new URL(baseUrl.origin + '/storage/v1' + relativePath);
+    }
+  } catch (_error) { return ''; }
+  if (parsed.protocol !== 'https:' || parsed.origin !== baseUrl.origin) return '';
+  if (parsed.username || parsed.password || parsed.hash) return '';
+  if (!parsed.pathname.startsWith(PACK_SIGNED_URL_PATH_PREFIX)) return '';
+  let signedObjectPath;
+  try { signedObjectPath = decodeURIComponent(parsed.pathname.slice(PACK_SIGNED_URL_PATH_PREFIX.length)); } catch (_error) { return ''; }
+  if (signedObjectPath !== requestedPath) return '';
+  return parsed.href;
+}
+
+async function buildFirstPaintPack(ctx, request, config, fetcher, sources) {
+  try {
+    const startedAt = Date.now();
+    const deadline = startedAt + PACK_BUDGET_MS;
+    const candidateIds = packCandidateSourceIds(sources);
+    if (!candidateIds.length) return { pack: null };
+    const sourceById = new Map();
+    (Array.isArray(sources) ? sources : []).forEach(source => {
+      if (source && source.id !== undefined && source.id !== null && !sourceById.has(String(source.id))) sourceById.set(String(source.id), source);
+    });
+    const sourceOrder = new Map(candidateIds.map((id, index) => [id, index]));
+    const batches = chunkPackIds(candidateIds, PACK_SOURCE_BATCH_SIZE);
+    const plan = dataPlan(ctx, PACK_PREVIEW_PATH, 'GET', config.url, request.headers);
+    const fetchBatch = async function(batchIds) {
+      try {
+        const allowed = new Set(batchIds);
+        const rows = [];
+        for (let page = 0; page < PACK_PREVIEW_MAX_PAGES; page += 1) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) return null;
+          const target = new URL(plan.target.href);
+          target.searchParams.set('source_file_id', 'in.(' + batchIds.join(',') + ')');
+          target.searchParams.set('limit', String(PACK_PREVIEW_PAGE_SIZE));
+          target.searchParams.set('offset', String(page * PACK_PREVIEW_PAGE_SIZE));
+          const outcome = await awaitWithin(fetcher(target.href, {
+            headers: upstreamHeaders(config),
+            redirect: 'manual',
+            signal: AbortSignal.timeout(Math.max(1, remaining))
+          }), deadline);
+          if (!outcome || outcome.timedOut || outcome.error) return null;
+          const response = outcome.value;
+          if (!response || !response.ok) return null;
+          const jsonPromise = typeof response.json === 'function' ? response.json().catch(() => null) : Promise.resolve(null);
+          const jsonOutcome = await awaitWithin(jsonPromise, deadline);
+          if (!jsonOutcome || jsonOutcome.timedOut || jsonOutcome.error) return null;
+          const data = jsonOutcome.value;
+          if (!Array.isArray(data)) return null;
+          for (const raw of data) {
+            const row = packPreviewRow(raw, allowed);
+            if (!row) return null;
+            rows.push(row);
+          }
+          if (data.length < PACK_PREVIEW_PAGE_SIZE) return { sourceIds: batchIds, rows };
+          if (page === PACK_PREVIEW_MAX_PAGES - 1) return null;
+        }
+        return null;
+      } catch (_error) {
+        return null;
+      }
+    };
+    const results = await Promise.all(batches.map(fetchBatch));
+    const coveredIds = [];
+    const rows = [];
+    results.forEach(result => {
+      if (!result) return;
+      coveredIds.push(...result.sourceIds);
+      rows.push(...result.rows);
+    });
+    if (!coveredIds.length) return { pack: null };
+    rows.sort((a, b) => {
+      const orderA = sourceOrder.has(String(a.source_file_id)) ? sourceOrder.get(String(a.source_file_id)) : 999999;
+      const orderB = sourceOrder.has(String(b.source_file_id)) ? sourceOrder.get(String(b.source_file_id)) : 999999;
+      if (orderA !== orderB) return orderA - orderB;
+      const sortA = Number(a.sort_order) || 0;
+      const sortB = Number(b.sort_order) || 0;
+      if (sortA !== sortB) return sortA - sortB;
+      return String(a.id).localeCompare(String(b.id));
+    });
+    const signedUrls = {};
+    let signFailed = false;
+    const sourcePaths = packSourcePathSet(sources);
+    const paths = packSignPaths(rows, sourceById, sourcePaths);
+    if (paths.length) {
+      if (Date.now() >= deadline) {
+        signFailed = true;
+      } else {
+        try {
+          const signPlan = dataPlan(ctx, PACK_SIGN_PATH, 'POST', config.url, request.headers);
+          const signBody = restrictDataBody(ctx, signPlan, { paths: paths.slice(), expiresIn: PACK_SIGN_EXPIRES_IN });
+          const remaining = deadline - Date.now();
+          const outcome = await awaitWithin(fetcher(signPlan.target.href, {
+            method: 'POST',
+            headers: { ...upstreamHeaders(config), 'Content-Type': 'application/json' },
+            body: JSON.stringify(signBody),
+            redirect: 'manual',
+            signal: AbortSignal.timeout(Math.max(1, remaining))
+          }), deadline);
+          if (outcome && !outcome.timedOut && !outcome.error && outcome.value && outcome.value.ok) {
+            const jsonPromise = typeof outcome.value.json === 'function' ? outcome.value.json().catch(() => null) : Promise.resolve(null);
+            const jsonOutcome = await awaitWithin(jsonPromise, deadline);
+            const data = jsonOutcome && !jsonOutcome.timedOut && !jsonOutcome.error ? jsonOutcome.value : null;
+            if (Array.isArray(data)) {
+              const requested = new Set(paths);
+              for (const item of data) {
+                if (!item || item.error) continue;
+                const itemPath = item.path === undefined || item.path === null ? '' : String(item.path);
+                if (!requested.has(itemPath)) continue;
+                const rawUrl = item.signedURL || item.signedUrl || item.url || '';
+                const url = packSignedUrlForPath(rawUrl, itemPath, config);
+                if (!url) continue;
+                signedUrls[itemPath] = url;
+              }
+              if (Object.keys(signedUrls).length < paths.length) signFailed = true;
+            } else {
+              signFailed = true;
+            }
+          } else {
+            signFailed = true;
+          }
+        } catch (_error) {
+          signFailed = true;
+        }
+      }
+    }
+    return { pack: { sourceIds: coveredIds, rows, signedUrls, signFailed } };
+  } catch (_error) {
+    return { pack: null };
+  }
+}
+
 async function fetchPreviewManifest(ctx, request, config, fetcher) {
   const plan = dataPlan(ctx, PREVIEW_MANIFEST_PATH, 'GET', config.url, request.headers);
   const rows = [];
@@ -142,17 +503,37 @@ export async function handleLibraryBootstrap(request, env, fetcher = fetch) {
     }
     // 四项数据同时发起（并行），互不串行等待；默认绝不带预览清单，聚合一成功即可先用缓存出首卡
     const catalogPromise = fetchCatalog(ctx, request, config, fetcher).catch(() => ({ rows: [], failed: true }));
+    const sourcesPromise = fetchRows(ctx, 'sources', request, config, fetcher);
+    // v971：仅正常主聚合 + 冷启标头才附带首屏包；不读任何客户端路径/参数，预算 1.2s，失败不拖垮主请求
+    const packRequested = request.headers.get(COLD_START_HEADER.toLowerCase()) === '1';
+    let packPromise = null;
+    if (packRequested) {
+      packPromise = sourcesPromise.then(async function(sources) {
+        const packStartedAt = now();
+        const built = await buildFirstPaintPack(ctx, request, config, fetcher, sources);
+        return { pack: built && built.pack, packMs: Math.round(now() - packStartedAt) };
+      }).catch(function() { return { pack: null, packMs: null }; });
+    }
     const [sources, options, favorites, catalogResult] = await Promise.all([
-      fetchRows(ctx, 'sources', request, config, fetcher),
+      sourcesPromise,
       fetchRows(ctx, 'options', request, config, fetcher),
       fetchRows(ctx, 'favorites', request, config, fetcher),
       catalogPromise
     ]);
     const dataMs = Math.round(now() - queryStartedAt);
+    let firstPaint = null;
+    let packMs = null;
+    if (packPromise) {
+      const packOutcome = await packPromise;
+      if (packOutcome) {
+        firstPaint = packOutcome.pack || null;
+        packMs = Number.isFinite(Number(packOutcome.packMs)) ? Math.round(Number(packOutcome.packMs)) : null;
+      }
+    }
     // The browser may have started this read before /account-access finished.
     // Bind it to the same verified account and permissions without returning a token.
     const { userId, environment, revision, role, features, maintenance, status } = publicAccess(ctx);
-    return reply({
+    const payload = {
       version: 967,
       accessScope: { userId, environment, revision, role, features, maintenance, status },
       sources,
@@ -160,8 +541,10 @@ export async function handleLibraryBootstrap(request, env, fetcher = fetch) {
       favorites: favorites.map(row => row && row.preview_id).filter(id => id !== undefined && id !== null),
       catalog: catalogResult.rows,
       catalogFailed: catalogResult.failed === true,
-      timing: { authMs, dataMs }
-    });
+      timing: { authMs, dataMs, ...(packRequested ? { packMs } : {}) }
+    };
+    if (packRequested) payload.firstPaint = firstPaint;
+    return reply(payload);
   } catch (error) {
     return reply({ message: error.status ? error.message : '数据服务暂时不可用' }, error.status || 503);
   }

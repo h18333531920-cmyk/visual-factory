@@ -31,6 +31,32 @@
     const response = await nativeFetch(path,{method:body===undefined?'GET':'POST',headers:{...authHeaders(),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(30000)});
     const data=await response.json(); if(!response.ok)throw Object.assign(new Error(data.error||data.message||'请求失败'),{status:response.status}); return data;
   }
+  // v971：主聚合冷启标头。鉴权前只允许看 localStorage 的 key 是否存在（不读任何缓存内容）；
+  // 环境未知 / 存储不可用 / 判断不准时返回 false 跳过加速。?vfCold=1 本次按冷启测量，?vfNoPack=1 关闭包。
+  function libraryColdStartKeyHint() {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return false;
+      if (typeof localStorage.length !== 'number' || typeof localStorage.key !== 'function') return false;
+      const host = String(location.hostname || '');
+      const env = (host === 'asset-gallery-test.visual-factory.pages.dev' || host === 'localhost' || host === '127.0.0.1')
+        ? 'test'
+        : ((host === 'gccdesign.app' || host === 'visual-factory.pages.dev') ? 'production' : '');
+      if (!env) return false;
+      const prefix = 'vf:library-cache:v967:' + env + '|';
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (key && String(key).indexOf(prefix) === 0) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  function coldStartHeaderEnabled(params) {
+    if (params.get('vfNoPack') === '1') return false;
+    if (params.get('vfCold') === '1') return true;
+    return libraryColdStartKeyHint();
+  }
   // 在主脚本下载时发起本次页面的在线校验。会话还原后才能接收结果，绝不从磁盘恢复角色。
   function beginInitialAccess() {
     if (!enabled || !['#library','#home',''].includes(location.hash)) return;
@@ -44,8 +70,10 @@
     // Do not apply any data here. The restored session and the live account check
     // must both match the scope returned by the endpoint in app.js.
     if (location.hash === '#library') {
+      const libraryHeaders = authHeaders();
+      if (coldStartHeaderEnabled(params)) libraryHeaders['X-VF-Cold-Start'] = '1';
       initialAccess.library = nativeFetch('/api/library-bootstrap', {
-        headers: authHeaders(), credentials: 'same-origin', cache: 'no-store',
+        headers: libraryHeaders, credentials: 'same-origin', cache: 'no-store',
         signal: AbortSignal.timeout(8000)
       }).catch(() => null);
     }

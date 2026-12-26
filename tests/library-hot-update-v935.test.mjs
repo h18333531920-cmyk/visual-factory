@@ -24,7 +24,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, '..');
 const source = readFileSync(join(ROOT, 'app.js'), 'utf8');
 const indexSource = readFileSync(join(ROOT, 'index.html'), 'utf8');
-const VERSION = '20261226-tags-search-v970';
+const VERSION = '20261226-library-cold-v971';
 
 function slice(start, end) {
   const from = source.indexOf(start);
