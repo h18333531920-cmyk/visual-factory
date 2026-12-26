@@ -1,0 +1,51 @@
+name: Manual production release v973
+on:
+  push:
+    branches: [release-v973-86ee661]
+permissions:
+  contents: read
+jobs:
+  production:
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/release-v973-86ee661'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 86ee661834bcd26603a94dee5061483cc63a9bf0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check pinned, tested build and current production
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:dist)" = c58ff8409da0e636de44944da3928cf2ef0ced18
+          test "$(git rev-parse HEAD:functions)" = 67d0651509aa15322ae73e1e1d78388f602eb59f
+          test "$(grep -c 20261226-analytics-audit-v973 dist/index.html)" = 5
+          node --check dist/app.js
+          curl -fsS --retry 2 --max-time 30 "https://gccdesign.app/?before=$GITHUB_RUN_ID" -o "$RUNNER_TEMP/live.html"
+          grep -Fq 'app.js?v=20261019-upload-response-v960' "$RUNNER_TEMP/live.html"
+      - name: Record rollback reference
+        id: baseline
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npx --yes wrangler@4.60.0 pages deployment list --project-name visual-factory --environment production --json > "$RUNNER_TEMP/before.json"
+          node -e 'const d=require(process.env.RUNNER_TEMP+"/before.json").find(x=>x.Branch==="main");const id=d?.Build?.split("/").pop();if (/^[a-f0-9-]{36}$/.test(id)) require("fs").appendFileSync(process.env.GITHUB_OUTPUT,"deployment="+id+"\n")'
+      - name: Publish the approved v973 build
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4.60.0 pages deploy dist --project-name visual-factory --branch main
+      - name: Read back production deployment
+        id: result
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npx --yes wrangler@4.60.0 pages deployment list --project-name visual-factory --environment production --json > "$RUNNER_TEMP/after.json"
+          node -e 'const d=require(process.env.RUNNER_TEMP+"/after.json").find(x=>x.Branch==="main" && x.Source==="86ee661");const id=d?.Build?.split("/").pop();if (/^[a-f0-9-]{36}$/.test(id)) require("fs").appendFileSync(process.env.GITHUB_OUTPUT,"deployment="+id+"\n")'
+      - name: 'Production v973 ${{ steps.result.outputs.deployment }} / previous ${{ steps.baseline.outputs.deployment }}'
+        run: echo "Verify the custom domain after propagation."
