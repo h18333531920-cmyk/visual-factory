@@ -978,7 +978,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261226-library-speed-v966';
+const TOOL_UI_VERSION = '20261226-library-boost-v967';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -1327,6 +1327,135 @@ let chartLibraryPromise = null;
   let libraryHydrationRerenderDeferrals = 0;
   const LIBRARY_HYDRATION_RERENDER_MAX_DEFERRALS = 20;
 
+  // ── v967：性能监测（仅 ?vfPerf=1 时启用）────────────────────────────────────
+  // 用 performance.now() 记录本次导航到各里程碑的耗时；只读地写进页面左下角的小面板，
+  // 不发日志、不发网络请求、不采集内容数据。正常页面（无 ?vfPerf=1）完全不创建面板。
+  // ?vfLegacy=1：同版本绕过新缓存与聚合接口（走 v966 旧路径）做对比，仍可显示性能面板。
+  const LIBRARY_PERF_FLAGS = (function() {
+    let search = '';
+    try { search = String((typeof location !== 'undefined' && location && location.search) || ''); } catch (_error) { search = ''; }
+    const param = function(name) {
+      const match = new RegExp('[?&]' + name + '=([^&#]*)').exec(search);
+      if (!match) return '';
+      try { return decodeURIComponent(match[1]); } catch (_error) { return match[1]; }
+    };
+    return { enabled: param('vfPerf') === '1', legacy: param('vfLegacy') === '1' };
+  })();
+  const libraryPerfState = {
+    marks: {},
+    cache: { hit: false, ageMs: 0, sources: 0, previews: 0 },
+    counts: { aggregateRequests: 0, mergedRequests: 0, aggregateFallbacks: 0, incrementalUpdates: 0, cacheWrites: 0, manifestChangedSources: 0, previewRowsRefetched: 0 },
+    backend: { authMs: null, dataMs: null }
+  };
+  function libraryPerfEnabled() { return LIBRARY_PERF_FLAGS.enabled === true; }
+  function libraryPerfLegacyMode() { return LIBRARY_PERF_FLAGS.legacy === true; }
+  function libraryPerfNow() {
+    return (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') ? performance.now() : Date.now();
+  }
+  function libraryPerfMark(name) {
+    if (!libraryPerfEnabled() || !name) return;
+    if (libraryPerfState.marks[name] !== undefined) return;
+    libraryPerfState.marks[name] = libraryPerfNow();
+    libraryPerfRenderPanel();
+  }
+  function libraryPerfCount(key, delta) {
+    if (!key) return;
+    const amount = Number(delta === undefined ? 1 : delta);
+    if (!Number.isFinite(amount) || amount === 0) return;
+    libraryPerfState.counts[key] = (Number(libraryPerfState.counts[key]) || 0) + amount;
+    libraryPerfRenderPanel();
+  }
+  function libraryPerfCache(info) {
+    if (!info || typeof info !== 'object') return;
+    Object.keys(info).forEach(function(key) {
+      if (key === 'hit') libraryPerfState.cache.hit = info.hit === true;
+      else if (Number.isFinite(Number(info[key]))) libraryPerfState.cache[key] = Number(info[key]);
+    });
+    libraryPerfRenderPanel();
+  }
+  function libraryPerfBackend(field, ms, overwrite) {
+    if (field !== 'authMs' && field !== 'dataMs') return;
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value < 0) return;
+    if (!overwrite && libraryPerfState.backend[field] !== null) return;
+    libraryPerfState.backend[field] = Math.round(value);
+    libraryPerfRenderPanel();
+  }
+  function libraryPerfPanelText() {
+    const marks = libraryPerfState.marks;
+    const fmt = function(value) {
+      return value === undefined ? '—' : (Math.round(value * 10) / 10) + ' ms';
+    };
+    const cache = libraryPerfState.cache;
+    const counts = libraryPerfState.counts;
+    const legacy = libraryPerfLegacyMode();
+    let cacheLine;
+    if (cache.hit) {
+      cacheLine = '是 · 源 ' + cache.sources + ' / 预览 ' + cache.previews
+        + (cache.ageMs ? ' · ' + Math.round(cache.ageMs / 1000) + ' 秒前保存' : '');
+    } else {
+      cacheLine = legacy ? '旧版对比模式（已绕过）' : '否';
+    }
+    const mergedParts = [];
+    if (counts.aggregateRequests) mergedParts.push(counts.aggregateRequests + ' 次聚合 · 替代 ' + counts.mergedRequests + ' 次请求');
+    if (counts.aggregateFallbacks) mergedParts.push('聚合失败回退旧版 ' + counts.aggregateFallbacks + ' 次');
+    const mergedLine = mergedParts.length ? mergedParts.join(' · ') : (legacy ? '旧版对比模式（已绕过）' : '—');
+    const lines = [
+      '导航→登录就绪  ' + fmt(marks.loginReady),
+      '分类就绪        ' + fmt(marks.categories),
+      '真实出卡        ' + fmt(marks.cards),
+      '首张卡图加载    ' + fmt(marks.firstImage),
+      '全库就绪        ' + fmt(marks.fullReady),
+      '缓存命中        ' + cacheLine,
+      '合并请求        ' + mergedLine,
+      '版本清单变化    ' + (counts.manifestChangedSources || 0) + ' 个项目',
+      '完整预览重读    ' + (counts.previewRowsRefetched || 0) + ' 条',
+      '增量更新        ' + (counts.incrementalUpdates || 0) + ' 项',
+      '后端鉴权        ' + (libraryPerfState.backend.authMs === null ? '—' : libraryPerfState.backend.authMs + ' ms'),
+      '后端数据查询    ' + (libraryPerfState.backend.dataMs === null ? '—' : libraryPerfState.backend.dataMs + ' ms')
+    ];
+    return lines.join('\n');
+  }
+  function libraryPerfRenderPanel() {
+    if (!libraryPerfEnabled()) return;
+    if (typeof document === 'undefined' || !document || !document.body) return;
+    let panel = document.getElementById('vf-perf-panel');
+    if (!panel) {
+      panel = document.createElement('details');
+      panel.id = 'vf-perf-panel';
+      // v967：?vfPerf=1 时默认展开，指标直接可读；点标题即可折叠
+      panel.open = true;
+      panel.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;max-width:340px;background:rgba(17,24,39,0.92);color:#f9fafb;font:11.5px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;border-radius:8px;padding:6px 10px;box-shadow:0 6px 20px rgba(0,0,0,0.25);';
+      const summary = document.createElement('summary');
+      summary.textContent = '性能监测 v967（只读）';
+      summary.style.cssText = 'cursor:pointer;font-weight:600;user-select:none;';
+      const body = document.createElement('div');
+      body.id = 'vf-perf-panel-body';
+      body.style.cssText = 'margin-top:6px;white-space:pre;';
+      panel.appendChild(summary);
+      panel.appendChild(body);
+      document.body.appendChild(panel);
+    }
+    const body = document.getElementById('vf-perf-panel-body');
+    if (body) body.textContent = libraryPerfPanelText();
+  }
+  function libraryPerfSnapshot() {
+    return {
+      enabled: libraryPerfEnabled(),
+      legacy: libraryPerfLegacyMode(),
+      marks: Object.assign({}, libraryPerfState.marks),
+      cache: Object.assign({}, libraryPerfState.cache),
+      counts: Object.assign({}, libraryPerfState.counts),
+      backend: Object.assign({}, libraryPerfState.backend),
+      text: libraryPerfPanelText()
+    };
+  }
+  function libraryPerfInit() {
+    if (!libraryPerfEnabled()) return;
+    try { window.VF_PERF_SNAPSHOT = libraryPerfSnapshot; } catch (_error) {}
+    libraryPerfRenderPanel();
+  }
+
   const els = {};
   const LIBRARY_PREVIEW_NODE_CACHE_LIMIT = 320;
   const libraryPreviewImageNodeCache = new Map();
@@ -1412,6 +1541,7 @@ let chartLibraryPromise = null;
 
   function init() {
     cacheEls();
+    if (typeof libraryPerfInit === 'function') libraryPerfInit();
     bindEvents();
     syncInterfaceModeControl();
     syncDeveloperBallVisibility();
@@ -1624,6 +1754,8 @@ let chartLibraryPromise = null;
           _templateHeaderCache = {}; _templateHeaderPromises = {};
           // v966：换账号时作废上一位用户的素材库内存态与在途加载（账号隔离）
           resetLibraryStateForAccountSwitch();
+          // v967：换账号同时清掉上一位用户的本地缓存
+          if (typeof clearLibraryLocalCacheForAccount === 'function') clearLibraryLocalCacheForAccount();
           window.VFAccountAccess?.clear();
           Object.values(state.toolFrames || {}).forEach(frame => frame.remove());
           state.toolFrames = {}; state.activeFrame = null;
@@ -1823,7 +1955,9 @@ let chartLibraryPromise = null;
 
   async function loadProfile() {
     if (window.VFAccountAccess?.enabled) {
+      const accessStartedAt = typeof libraryPerfNow === 'function' ? libraryPerfNow() : 0;
       const accountAccess = await window.VFAccountAccess.refresh();
+      if (typeof libraryPerfBackend === 'function') libraryPerfBackend('authMs', (typeof libraryPerfNow === 'function' ? libraryPerfNow() : 0) - accessStartedAt, false);
       if (!window.VFAccountAccess.maintenance()) { state.interfaceMode = 'user'; state.uiRestricted = true; syncInterfaceModeControl(); }
       else if (accountAccess.role === 'admin') {
         // 管理员账号：悬浮球常驻，且默认直接进入开发者模式
@@ -1888,6 +2022,8 @@ let chartLibraryPromise = null;
   }
 
   async function signOut() {
+    // v967：登出清掉当前用户的本地持久化缓存（在 VFAccountAccess.clear 之前，靠已验证的身份定位 key）
+    if (typeof clearLibraryLocalCacheForAccount === 'function') clearLibraryLocalCacheForAccount();
     if (window.VFAccountAccess?.enabled) { await window.VFAccountAccess.lock().catch(() => {}); window.VFAccountAccess.clear(); }
     window.VFAccountAccess?.saveToken('');
     // v914：登出后不再有会话，识别进度条的轮询必须停掉
@@ -1935,6 +2071,9 @@ let chartLibraryPromise = null;
     els.loginView.classList.remove('is-session-checking');
     els.loginView.hidden = true;
     els.appShell.hidden = false;
+    if (typeof libraryPerfMark === 'function') libraryPerfMark('loginReady');
+    // v967：登录态就绪后再按 环境+用户 装载签名 URL 缓存（init 时还没会话，只做旧缓存清理）
+    if (typeof hydrateLibraryPreviewUrlCache === 'function') hydrateLibraryPreviewUrlCache();
     renderNav();
     renderUserChip();
     navigate((location.hash || '#home').slice(1));
@@ -2855,6 +2994,9 @@ let chartLibraryPromise = null;
         updateKindTabIndicator();
         alignTagRows();
       });
+    }
+    if (typeof libraryPerfMark === 'function' && (state.libraryDataLoaded || (state.librarySources && state.librarySources.length))) {
+      libraryPerfMark('categories');
     }
   }
 
@@ -6912,14 +7054,40 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // sourceScope：首批发出前拍下的原始 [{ id, source }] 引用快照。后台补齐与重试只处理
   // 「当初没取、且到现在引用没变」的项目：首批/补齐期间本地新上传或更新过的项目保留本地行，
   // 不能因为服务端还没回它的预览就被旧响应盖掉。
-  function startLibraryBackgroundHydration(generation, loadUser, firstIds, alreadyLoaded, onlyParts, sourceScope) {
+  // previewPlan（v967 可选）：
+  //   { mode: 'manifest', cache, comparison, alreadyFetched, manifestPromise } —— 热启时在后台解析
+  //     并行发出的轻量预览版本清单，只重验有变化/缺时间戳/新增/更新的项目；清单异常 → 回退完整拉取。
+  //   { mode: 'incremental', sourceIds } —— 已解析好的增量清单（手动重试时沿用）。
+  //   为 null 时退回 v966 的完整剩余补拉。
+  function startLibraryBackgroundHydration(generation, loadUser, firstIds, alreadyLoaded, onlyParts, sourceScope, previewPlan) {
     const loaded = alreadyLoaded || {};
     const only = Array.isArray(onlyParts) ? new Set(onlyParts) : null;
     const wants = function(part) { return !only || only.has(part); };
     const firstSet = new Set((firstIds || []).map(String));
-    // 本次尝试要拉的项目：每次尝试都重新拿 sourceScope 与当前引用比对，
-    // 跳过期间更新/删除的项目（保留本地行），其余项目照常补拉。
-    const collectPreviewIds = function() {
+    const current = function() { return isLibraryLoadCurrent(generation, loadUser); };
+    const previewMode = previewPlan && previewPlan.mode === 'manifest' ? 'manifest' : (previewPlan && previewPlan.mode === 'incremental' ? 'incremental' : 'full');
+    let incrementalPreviewIds = previewMode === 'incremental'
+      ? Array.from(new Set((Array.isArray(previewPlan.sourceIds) ? previewPlan.sourceIds : []).map(String)))
+      : null;
+    let manifestPlanReported = false;
+    let manifestFellBackToFull = false;
+    // 过滤出当前仍有效（未删除、引用未变、且不在首批已拉集合里）的项目 id
+    const filterLiveScopeIds = function(ids) {
+      const liveSourceById = new Map();
+      state.librarySources.forEach(function(source) { liveSourceById.set(String(source.id), source); });
+      let scopeRefs = null;
+      if (Array.isArray(sourceScope)) {
+        scopeRefs = new Map();
+        sourceScope.forEach(function(entry) { if (entry) scopeRefs.set(String(entry.id), entry.source); });
+      }
+      return (ids || []).filter(function(id) {
+        if (firstSet.has(id)) return false;
+        if (scopeRefs && scopeRefs.get(id) !== liveSourceById.get(id)) return false;
+        return liveSourceById.has(id);
+      });
+    };
+    // 完整补拉：sourceScope 里首批没取、且引用没变过的其余项目（v966 原口径）
+    const collectFullRemainingIds = function() {
       if (!Array.isArray(sourceScope)) {
         return state.librarySources
           .map(function(source) { return String(source.id); })
@@ -6940,7 +7108,40 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       });
       return ids;
     };
-    const current = function() { return isLibraryLoadCurrent(generation, loadUser); };
+    // 热启后台解析清单 → 增量重验项目列表；清单异常/截断/超时返回 null（调用方回退完整补拉）
+    const resolveManifestPreviewIds = async function() {
+      if (previewMode !== 'manifest') return incrementalPreviewIds;
+      if (incrementalPreviewIds !== null) return incrementalPreviewIds;
+      let result = { ok: false };
+      try { result = previewPlan.manifestPromise ? await previewPlan.manifestPromise : { ok: false }; } catch (_error) { result = { ok: false }; }
+      if (!current()) return null;
+      if (!result || result.ok !== true || !Array.isArray(result.rows) || typeof libraryPreviewRevalidationPlan !== 'function') {
+        manifestFellBackToFull = true;
+        return null;
+      }
+      const plan = libraryPreviewRevalidationPlan(previewPlan.cache, previewPlan.comparison, result.rows, false, previewPlan.alreadyFetched);
+      if (!plan) {
+        manifestFellBackToFull = true;
+        return null;
+      }
+      incrementalPreviewIds = Array.from(new Set((plan.sourceIds || []).map(String)));
+      if (!manifestPlanReported) {
+        manifestPlanReported = true;
+        if (typeof libraryPerfCount === 'function') libraryPerfCount('manifestChangedSources', Number(plan.changedCount) || 0);
+      }
+      return incrementalPreviewIds;
+    };
+    // 每次尝试（含自动重试/手动重试）都重新过滤：跳过期间更新/删除的项目，保留本地行
+    const previewIdsForAttempt = async function() {
+      if (previewMode === 'manifest') {
+        const resolved = await resolveManifestPreviewIds();
+        if (!current()) return [];
+        if (resolved === null) return collectFullRemainingIds();
+        return filterLiveScopeIds(resolved);
+      }
+      if (previewMode === 'incremental') return filterLiveScopeIds(incrementalPreviewIds || []);
+      return collectFullRemainingIds();
+    };
     const failedParts = [];
     const succeededParts = [];
     // 单个环节落定：失败不打断其他环节；只有会影响当前画面的环节才安排重绘（模板视图不为案例库物料反复重画）
@@ -6958,13 +7159,27 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     };
     const run = (async function() {
       const tasks = [];
-      if (wants('previews') && collectPreviewIds().length) {
-        tasks.push(runPart('previews', function() {
-          // 每次尝试（含自动重试）都用同一份快照重新过滤：不把期间更新过的项目拉进来覆盖本地行
-          const sourceIds = collectPreviewIds();
-          if (!sourceIds.length) return Promise.resolve();
-          return loadLibraryPreviews({ sourceIds: sourceIds, reset: false, isCurrent: current });
-        }));
+      if (wants('previews')) {
+        if (previewMode === 'manifest') {
+          // 热启：后台等清单回来再决定重验范围（不阻塞首屏）；清单异常时在 job 内回退完整补拉
+          tasks.push(runPart('previews', async function() {
+            const sourceIds = await previewIdsForAttempt();
+            if (!sourceIds.length) return;
+            await loadLibraryPreviews({ sourceIds: sourceIds, reset: false, isCurrent: current });
+          }));
+        } else {
+          const initialIds = previewMode === 'incremental' ? filterLiveScopeIds(incrementalPreviewIds || []) : collectFullRemainingIds();
+          if (initialIds.length) {
+            tasks.push(runPart('previews', async function() {
+              const sourceIds = await previewIdsForAttempt();
+              if (!sourceIds.length) return;
+              await loadLibraryPreviews({ sourceIds: sourceIds, reset: false, isCurrent: current });
+            }));
+          } else if (only && only.has('previews')) {
+            // 重试时这批项目都已在期间更新/删除（无需再拉）：视为已处理，从失败清单清掉
+            succeededParts.push('previews');
+          }
+        }
       }
       if (!loaded.aiTags && wants('aiTags')) {
         tasks.push(runPart('aiTags', function() { return loadAllPreviewAiTags(); }));
@@ -6994,11 +7209,33 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         loadUser: loadUser,
         firstIds: (firstIds || []).map(String),
         sourceScope: Array.isArray(sourceScope) ? sourceScope.slice() : null,
+        previewPlan: previewMode === 'incremental'
+          ? { mode: 'incremental', sourceIds: (incrementalPreviewIds || []).slice() }
+          : (previewMode === 'manifest' && !manifestFellBackToFull && Array.isArray(incrementalPreviewIds)
+            ? { mode: 'incremental', sourceIds: incrementalPreviewIds.slice() }
+            : null),
         loaded: { bookmarks: !!loaded.bookmarks, aiTags: !!loaded.aiTags }
       };
       scheduleLibraryHydrationRerender(0);
       // 无论补齐成功与否都不再阻塞 DIY 预热（失败时不能把 DIY 永久拖住）
       scheduleStaticToolPrewarm();
+      // v967：全部环节补齐成功才算「全库就绪」；此时把完整列表与预览元数据落本地缓存
+      // （写入前再次校验账号/代次与缓存身份；换账号、旧代次、旧版对比模式或补齐有失败时不写）
+      if (state.libraryDataLoaded && state.libraryHydrationFailed.length === 0) {
+        if (typeof libraryPerfMark === 'function') libraryPerfMark('fullReady');
+        // 生效中的源过滤（country/activity/category 非 all）让列表只是筛选子集：不能拿它覆盖完整缓存
+        const sourceFiltered = typeof libraryHasActiveSourceFilters === 'function' && libraryHasActiveSourceFilters();
+        if (!sourceFiltered && typeof writeLibraryLocalCache === 'function' && typeof libraryCacheIdentity === 'function') {
+          const identity = libraryCacheIdentity();
+          if (identity) {
+            writeLibraryLocalCache(identity, {
+              sources: state.librarySources,
+              previews: state.libraryPreviews,
+              options: state.libraryOptions
+            }, current);
+          }
+        }
+      }
     });
     state.libraryHydrationPromise = settled;
     return settled;
@@ -7011,7 +7248,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     if (!plan || !isLibraryLoadCurrent(plan.generation, plan.loadUser)) return;
     const failed = Array.isArray(state.libraryHydrationFailed) ? state.libraryHydrationFailed.slice() : [];
     if (!failed.length) return;
-    startLibraryBackgroundHydration(plan.generation, plan.loadUser, plan.firstIds, plan.loaded, failed, plan.sourceScope);
+    startLibraryBackgroundHydration(plan.generation, plan.loadUser, plan.firstIds, plan.loaded, failed, plan.sourceScope, plan.previewPlan);
   }
 
   // 换账号时把上一位用户的素材库内存态整体作废（在途加载靠代次与用户校验作废）
@@ -7042,6 +7279,479 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     cancelLibraryTemplateDimensionQueue();
     libraryPreviewImageNodeCache.clear();
     libraryUnavailableThumbnailPaths.clear();
+    // v967：退出 / 换号清掉会话里的签名 URL 缓存（已按用户隔离，再清一次防止跨用户复用）
+    if (typeof clearLibrarySignedUrlCacheForSession === 'function') clearLibrarySignedUrlCacheForSession();
+  }
+
+  // ── v967：本地持久化缓存（按环境 + 账号 + 权限修订隔离）────────────────────
+  // 仅在线验证过当前用户与权限（VFAccountAccess 已刷新且状态 active）后才读写；
+  // 只存源清单与预览元数据：不存凭据、签名 URL、私有链接或图片原文件（投影白名单 + 链接值剔除）。
+  // ?vfLegacy=1 时整段绕过（不读不写），走 v966 旧路径做对比。
+  const LIBRARY_LOCAL_CACHE_VERSION = 967;
+  const LIBRARY_LOCAL_CACHE_PREFIX = 'vf:library-cache:v967:';
+  const LIBRARY_LOCAL_CACHE_MAX_CHARS = 4000000;
+  const LIBRARY_CACHE_SOURCE_FIELDS = ['id', 'title', 'country_id', 'activity_id', 'category_id', 'tags', 'visibility', 'source_path', 'source_filename', 'source_mime_type', 'source_size_bytes', 'source_ext', 'uploaded_by', 'created_at', 'updated_at'];
+  // v967：预览元数据白名单必须含 material_type / language / updated_at ——
+  // 少了 material_type 会丢分类、少了 language 会影响英阿语合并、少了 updated_at 无法做热启增量校验。
+  const LIBRARY_CACHE_PREVIEW_FIELDS = ['id', 'source_file_id', 'preview_path', 'preview_filename', 'preview_mime_type', 'preview_size_bytes', 'width', 'height', 'material_type', 'language', 'sort_order', 'created_at', 'updated_at'];
+  const LIBRARY_CACHE_OPTION_FIELDS = ['id', 'option_type', 'name_en', 'name_zh', 'sort_order'];
+
+  function libraryLegacyModeActive() {
+    return typeof libraryPerfLegacyMode === 'function' && libraryPerfLegacyMode();
+  }
+
+  function libraryCacheIdentity() {
+    if (libraryLegacyModeActive()) return null;
+    if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return null;
+    const access = typeof window.VFAccountAccess.snapshot === 'function' ? window.VFAccountAccess.snapshot() : null;
+    const userId = String((state.session && state.session.user && state.session.user.id) || '');
+    if (!access || !userId || access.status !== 'active') return null;
+    if (String(access.userId || '') !== userId) return null;
+    const env = String(access.environment || '');
+    if (!env) return null;
+    const revision = access.revision === undefined || access.revision === null || access.revision === '' ? 'legacy' : String(access.revision);
+    // 按 用户 + 角色/权限/维护态/修订 隔离：同一账号换了角色、功能位、维护态或权限修订都不能读到旧缓存
+    const role = String(access.role || 'user');
+    const features = Array.isArray(access.features) ? access.features.map(String).sort().join(',') : '';
+    const permissions = access.permissions && typeof access.permissions === 'object'
+      ? ['diy', 'icons', 'manage'].map(function(key) { return access.permissions[key] ? '1' : '0'; }).join('')
+      : '';
+    const maintenance = access.maintenance ? 'm1' : 'm0';
+    return {
+      key: LIBRARY_LOCAL_CACHE_PREFIX + [env, userId, role, revision, features, permissions, maintenance].join('|'),
+      env: env,
+      userId: userId,
+      revision: revision
+    };
+  }
+
+  // 当前登录用户（环境 + 账号）的缓存 key 前缀 —— 登出/换号时据此清掉该用户的缓存
+  function currentLibraryCacheOwnerPrefix() {
+    if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return '';
+    const access = typeof window.VFAccountAccess.snapshot === 'function' ? window.VFAccountAccess.snapshot() : null;
+    const userId = String((state.session && state.session.user && state.session.user.id) || (access && access.userId) || '');
+    const env = String((access && access.environment) || '');
+    if (!userId || !env) return '';
+    return LIBRARY_LOCAL_CACHE_PREFIX + env + '|' + userId + '|';
+  }
+
+  function clearLibraryLocalCacheForAccount() {
+    if (typeof localStorage === 'undefined') return 0;
+    try {
+      const prefix = currentLibraryCacheOwnerPrefix();
+      if (!prefix) return 0;
+      const targets = [];
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (key && key.indexOf(prefix) === 0) targets.push(key);
+      }
+      targets.forEach(function(key) { try { localStorage.removeItem(key); } catch (_e) {} });
+      return targets.length;
+    } catch (_error) {
+      return 0;
+    }
+  }
+
+  // 持久化前的值清洗：链接 / 凭据类字符串一律不落盘（只留存储路径等元数据）
+  function libraryCacheSafeValue(value) {
+    if (typeof value !== 'string') return value;
+    const text = value.trim();
+    if (/^(https?:|blob:|data:)/i.test(text)) return '';
+    if (/(token=|x-amz-|signature=|apikey|authorization)/i.test(text)) return '';
+    return value;
+  }
+
+  function libraryCacheProjectRow(row, fields) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+    const out = {};
+    for (const field of fields) {
+      if (!Object.prototype.hasOwnProperty.call(row, field)) continue;
+      const raw = row[field];
+      if (Array.isArray(raw)) {
+        const list = [];
+        raw.forEach(function(item) {
+          const safe = libraryCacheSafeValue(item);
+          // 链接/凭据类字符串被清成空串后直接丢弃（不让空标签占位）
+          if (safe === '' && typeof item === 'string' && item !== '') return;
+          if (typeof safe === 'string' || typeof safe === 'number' || typeof safe === 'boolean') list.push(safe);
+        });
+        out[field] = list;
+      } else if (raw && typeof raw === 'object') {
+        continue; // 不持久化嵌套对象，避免夹带未知字段
+      } else {
+        out[field] = libraryCacheSafeValue(raw);
+      }
+    }
+    if (out.id === undefined || out.id === null || out.id === '') return null;
+    return out;
+  }
+
+  // 「可靠版本」：源项目的 updated_at + 关键字段指纹，用于判断缓存里的项目能不能继续用
+  function librarySourceFingerprint(source) {
+    if (!source || typeof source !== 'object') return '';
+    const tags = Array.isArray(source.tags) ? source.tags.map(String).join('\u0001') : '';
+    return [
+      String(source.id),
+      String(source.updated_at || ''),
+      String(source.title || ''),
+      tags,
+      String(source.visibility || ''),
+      String(source.country_id || ''),
+      String(source.activity_id || ''),
+      String(source.category_id || ''),
+      String(source.source_path || ''),
+      String(source.source_filename || '')
+    ].join('|');
+  }
+
+  function compareLibrarySourceManifests(cachedSources, liveSources) {
+    const cached = new Map();
+    (Array.isArray(cachedSources) ? cachedSources : []).forEach(function(source) {
+      if (source && source.id !== undefined && source.id !== null) cached.set(String(source.id), librarySourceFingerprint(source));
+    });
+    const live = new Map();
+    (Array.isArray(liveSources) ? liveSources : []).forEach(function(source) {
+      if (source && source.id !== undefined && source.id !== null) live.set(String(source.id), librarySourceFingerprint(source));
+    });
+    const added = [];
+    const updated = [];
+    const unchanged = [];
+    live.forEach(function(fingerprint, id) {
+      if (!cached.has(id)) added.push(id);
+      else if (cached.get(id) !== fingerprint) updated.push(id);
+      else unchanged.push(id);
+    });
+    const removed = [];
+    cached.forEach(function(_fingerprint, id) {
+      if (!live.has(id)) removed.push(id);
+    });
+    return { added: added, updated: updated, removed: removed, unchanged: unchanged };
+  }
+
+  // v967 热启增量校验：聚合后后台拿到的轻量预览版本清单（id / source_file_id / updated_at）。
+  // 源清单对比出的「新增 / 更新」项目必须重取（缓存里它们的预览已丢弃或从未有过）；
+  // 未变更项目按缓存预览 id + updated_at 对比：完全一致不重拉；有增删改或缺时间戳只重验该项目。
+  // alreadyFetched（首屏已拉过的项目 id）从重取集合里去掉；清单缺失/截断 → 返回 null，退回完整拉取兑底。
+  function libraryPreviewVersionsEqual(cachedVersions, serverVersions) {
+    if (cachedVersions.size !== serverVersions.size) return false;
+    let equal = true;
+    cachedVersions.forEach(function(updatedAt, id) {
+      if (!equal) return;
+      if (!serverVersions.has(id)) { equal = false; return; }
+      const other = serverVersions.get(id);
+      // 缺时间戳无法判断是否被修改 → 保守交给该项目重拉
+      if (!updatedAt || !other || String(updatedAt) !== String(other)) equal = false;
+    });
+    return equal;
+  }
+
+  function libraryPreviewRevalidationPlan(cache, comparison, manifestRows, manifestTruncated, alreadyFetched) {
+    if (!cache || !comparison) return null;
+    if (manifestTruncated === true || !Array.isArray(manifestRows)) return null;
+    // 合成预览（font-preview-* / img-preview-*）不在服务端表里，不参与版本对比
+    const isSyntheticPreviewId = function(id) {
+      return id.indexOf('font-preview-') === 0 || id.indexOf('img-preview-') === 0;
+    };
+    const cachedBySource = new Map();
+    (cache.previews || []).forEach(function(row) {
+      if (!row || row.id === undefined || row.id === null) return;
+      const id = String(row.id);
+      if (isSyntheticPreviewId(id)) return;
+      const sid = String(row.source_file_id || '');
+      if (!cachedBySource.has(sid)) cachedBySource.set(sid, new Map());
+      cachedBySource.get(sid).set(id, row.updated_at ? String(row.updated_at) : '');
+    });
+    const manifestBySource = new Map();
+    manifestRows.forEach(function(row) {
+      if (!row || row.id === undefined || row.id === null || row.source_file_id === undefined || row.source_file_id === null) return;
+      const id = String(row.id);
+      if (isSyntheticPreviewId(id)) return;
+      const sid = String(row.source_file_id);
+      if (!manifestBySource.has(sid)) manifestBySource.set(sid, new Map());
+      manifestBySource.get(sid).set(id, row.updated_at ? String(row.updated_at) : '');
+    });
+    const added = (comparison.added || []).map(String);
+    const updated = (comparison.updated || []).map(String);
+    const removed = (comparison.removed || []).map(String);
+    const unchanged = (comparison.unchanged || []).map(String);
+    const already = new Set((Array.isArray(alreadyFetched) ? alreadyFetched : []).map(String));
+    // 需要重取预览的项目：新增 + 更新 + 未变更但预览版本不一致（或缺时间戳）的
+    const refetch = new Set();
+    added.forEach(function(id) { refetch.add(id); });
+    updated.forEach(function(id) { refetch.add(id); });
+    unchanged.forEach(function(sid) {
+      const cachedVersions = cachedBySource.get(sid) || new Map();
+      const serverVersions = manifestBySource.get(sid) || new Map();
+      if (!libraryPreviewVersionsEqual(cachedVersions, serverVersions)) refetch.add(sid);
+    });
+    // 版本清单变化项目数（新增 + 更新 + 删除 + 未变更但预览版本变化），用于性能面板统计
+    const changedProjects = new Set();
+    refetch.forEach(function(id) { changedProjects.add(id); });
+    removed.forEach(function(id) { changedProjects.add(id); });
+    const sourceIds = [];
+    refetch.forEach(function(id) { if (!already.has(id)) sourceIds.push(id); });
+    return { mode: 'incremental', sourceIds: sourceIds, changedCount: changedProjects.size };
+  }
+
+  function readLibraryLocalCache(identity) {
+    if (!identity || !identity.key || typeof localStorage === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(identity.key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || parsed.version !== LIBRARY_LOCAL_CACHE_VERSION) throw new Error('version');
+      if (parsed.env !== identity.env || parsed.userId !== identity.userId || parsed.revision !== identity.revision) throw new Error('identity');
+      if (!Array.isArray(parsed.sources) || !Array.isArray(parsed.previews)) throw new Error('shape');
+      const sources = [];
+      parsed.sources.forEach(function(row) {
+        const clean = libraryCacheProjectRow(row, LIBRARY_CACHE_SOURCE_FIELDS);
+        if (clean) sources.push(clean);
+      });
+      const previews = [];
+      parsed.previews.forEach(function(row) {
+        const clean = libraryCacheProjectRow(row, LIBRARY_CACHE_PREVIEW_FIELDS);
+        if (clean) previews.push(clean);
+      });
+      const options = [];
+      if (Array.isArray(parsed.options)) {
+        parsed.options.forEach(function(row) {
+          const clean = libraryCacheProjectRow(row, LIBRARY_CACHE_OPTION_FIELDS);
+          if (clean) options.push(clean);
+        });
+      }
+      if (sources.length !== parsed.sources.length || previews.length !== parsed.previews.length) throw new Error('rows');
+      return { savedAt: Number(parsed.savedAt) || 0, sources: sources, previews: previews, options: options };
+    } catch (_error) {
+      // 缓存损坏 / 版本过期 / 身份对不上：直接丢弃，退回完整拉取
+      try { localStorage.removeItem(identity.key); } catch (_e) {}
+      return null;
+    }
+  }
+
+  function writeLibraryLocalCache(identity, snapshot, isCurrent) {
+    if (!identity || !identity.key || typeof localStorage === 'undefined') return false;
+    try {
+      if (typeof isCurrent === 'function' && !isCurrent()) return false;
+      // 写入前再确认身份没变（异步补齐落定/并发上传/换账号时不写错人）
+      const current = libraryCacheIdentity();
+      if (!current || current.key !== identity.key) return false;
+      const sources = [];
+      ((snapshot && snapshot.sources) || []).forEach(function(row) {
+        const clean = libraryCacheProjectRow(row, LIBRARY_CACHE_SOURCE_FIELDS);
+        if (clean) sources.push(clean);
+      });
+      const previews = [];
+      ((snapshot && snapshot.previews) || []).forEach(function(row) {
+        const clean = libraryCacheProjectRow(row, LIBRARY_CACHE_PREVIEW_FIELDS);
+        if (clean) previews.push(clean);
+      });
+      const options = [];
+      ((snapshot && snapshot.options) || []).forEach(function(row) {
+        const clean = libraryCacheProjectRow(row, LIBRARY_CACHE_OPTION_FIELDS);
+        if (clean) options.push(clean);
+      });
+      const payload = {
+        version: LIBRARY_LOCAL_CACHE_VERSION,
+        savedAt: Date.now(),
+        env: identity.env,
+        userId: identity.userId,
+        revision: identity.revision,
+        sources: sources,
+        previews: previews,
+        options: options
+      };
+      const text = JSON.stringify(payload);
+      if (text.length > LIBRARY_LOCAL_CACHE_MAX_CHARS) return false;
+      localStorage.setItem(identity.key, text);
+      // 同一环境 + 账号下的旧权限修订缓存清掉，避免旧权限数据占空间/被误读
+      try {
+        const prefix = LIBRARY_LOCAL_CACHE_PREFIX + identity.env + '|' + identity.userId + '|';
+        const staleKeys = [];
+        for (let index = 0; index < localStorage.length; index += 1) {
+          const key = localStorage.key(index);
+          if (key && key.indexOf(prefix) === 0 && key !== identity.key) staleKeys.push(key);
+        }
+        staleKeys.forEach(function(key) { try { localStorage.removeItem(key); } catch (_e) {} });
+      } catch (_error) {}
+      if (typeof libraryPerfCount === 'function') libraryPerfCount('cacheWrites', 1);
+      return true;
+    } catch (_error) {
+      // 配额满 / 隐私模式：不落盘，不影响本次加载
+      return false;
+    }
+  }
+
+  // 缓存打底首屏：按源清单差异复用未变更项目的缓存预览；已删除 / 已更新项目的缓存行丢弃；
+  // 新增 / 更新项目的预览重新拉（首屏范围内的先拉，其余交给后台补齐）。
+  // 子预览与逐图标签变化无法由 source.updated_at 判断 —— 后台仍会完整重拉验证纠偏。
+  function applyLibraryCacheFirstPaint(cachePlan, firstPaint) {
+    const comparison = cachePlan && cachePlan.comparison;
+    if (!comparison || !cachePlan.cache) return { applied: false, previewIds: [] };
+    const removed = new Set((comparison.removed || []).map(String));
+    const updated = new Set((comparison.updated || []).map(String));
+    const added = new Set((comparison.added || []).map(String));
+    const kept = [];
+    let dropped = 0;
+    (cachePlan.cache.previews || []).forEach(function(row) {
+      if (!row || row.id === undefined || row.id === null) { dropped += 1; return; }
+      const sid = String(row.source_file_id || '');
+      if (removed.has(sid) || updated.has(sid)) { dropped += 1; return; }
+      kept.push(row);
+    });
+    state.libraryPreviews = sortLibraryPreviewsBySourceOrder(kept);
+    const firstIds = ((firstPaint && firstPaint.sourceIds) || []).map(String);
+    const previewIds = firstIds.filter(function(id) { return added.has(id) || updated.has(id); });
+    const ageMs = Math.max(0, Date.now() - Number(cachePlan.cache.savedAt || 0));
+    if (typeof libraryPerfCache === 'function') {
+      libraryPerfCache({ hit: true, ageMs: ageMs, sources: (cachePlan.cache.sources || []).length, previews: kept.length });
+    }
+    if (typeof libraryPerfCount === 'function') {
+      libraryPerfCount('incrementalUpdates', (comparison.added || []).length + (comparison.updated || []).length + (comparison.removed || []).length + dropped);
+    }
+    return { applied: true, previewIds: previewIds, reusedPreviews: kept.length };
+  }
+
+  // ── v967：首屏只读聚合接口（/api/library-bootstrap）──────────────────────────
+  // 一次请求取回固定白名单：源清单 / 选项 / 收藏 / 物料配置（热启时可选带轻量预览版本清单）；
+  // 失败 / 鉴权失败 / 缺源字段 / 旧版对比模式时返回结构化失败，由 loadLibraryBootstrapLists 决定退回旧版。
+  const LIBRARY_BOOTSTRAP_TIMEOUT_MS = 8000;
+  const LIBRARY_BOOTSTRAP_REQUIRED_SOURCE_FIELDS = ['owner_name', 'owner_contact', 'project_note', 'download_link'];
+
+  function libraryHasActiveSourceFilters() {
+    const filters = state.libraryFilters || {};
+    return ['country', 'activity', 'category'].some(function(type) {
+      const value = filters[type];
+      return value && value !== 'all';
+    });
+  }
+
+  async function loadLibraryBootstrapAggregate(stillCurrent) {
+    if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return { ok: false, skipped: true };
+    if (libraryLegacyModeActive()) return { ok: false, skipped: true };
+    try {
+      const headers = typeof window.VFAccountAccess.headers === 'function' ? window.VFAccountAccess.headers() : {};
+      // 默认只取四项列表聚合（绝不带清单）：聚合一成功就先用缓存预览出首卡
+      const init = { headers: headers, credentials: 'same-origin', cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        init.signal = AbortSignal.timeout(LIBRARY_BOOTSTRAP_TIMEOUT_MS);
+      }
+      const response = await window.fetch('/api/library-bootstrap', init);
+      if (!response || !response.ok) {
+        const status = response ? Number(response.status) || 0 : 0;
+        return { ok: false, authFailed: status === 401 || status === 403, status: status };
+      }
+      const data = await response.json();
+      if (!data || data.version !== 967 || !Array.isArray(data.sources) || !Array.isArray(data.options) || !Array.isArray(data.favorites)) {
+        return { ok: false, status: 502 };
+      }
+      // 线上源字段（owner_name / owner_contact / project_note / download_link）必须完整带回内存；
+      // 缺字段（旧库 / 旧接口）时回旧版读取（旧版带 caseAwareQuery 字段降级）。
+      if (data.sources.length) {
+        const first = data.sources[0] || {};
+        const missingField = LIBRARY_BOOTSTRAP_REQUIRED_SOURCE_FIELDS.some(function(field) {
+          return !Object.prototype.hasOwnProperty.call(first, field);
+        });
+        if (missingField) return { ok: false, missingSourceFields: true };
+      }
+      if (typeof stillCurrent === 'function' && !stillCurrent()) return { ok: false, stale: true };
+      if (typeof libraryPerfCount === 'function') {
+        libraryPerfCount('aggregateRequests', 1);
+        // 1 次聚合请求替代旧版的 source / options / favorites / catalog 4 次请求
+        libraryPerfCount('mergedRequests', 4);
+      }
+      if (data.timing && typeof data.timing === 'object') {
+        if (typeof libraryPerfBackend === 'function') {
+          libraryPerfBackend('authMs', data.timing.authMs, true);
+          libraryPerfBackend('dataMs', data.timing.dataMs, true);
+        }
+      }
+      return { ok: true, data: data };
+    } catch (_error) {
+      // 有界超时 / 网络错误 / 解析失败 → 交给调用方退回旧版读取
+      return { ok: false };
+    }
+  }
+
+  // v967 热启后台清单：独立的只读 manifestOnly=1 接口（同 accessContext + dataPlan，固定三列），
+  // 与首屏列表聚合并行发出但不阻塞首屏；失败 / 截断 / 超时返回 ok:false，由后台退回完整拉取兑底。
+  async function loadLibraryPreviewManifest(stillCurrent) {
+    if (typeof window === 'undefined' || !window || !window.VFAccountAccess || !window.VFAccountAccess.enabled) return { ok: false, skipped: true };
+    if (libraryLegacyModeActive()) return { ok: false, skipped: true };
+    try {
+      const headers = typeof window.VFAccountAccess.headers === 'function' ? window.VFAccountAccess.headers() : {};
+      const init = { headers: headers, credentials: 'same-origin', cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        init.signal = AbortSignal.timeout(LIBRARY_BOOTSTRAP_TIMEOUT_MS);
+      }
+      const response = await window.fetch('/api/library-bootstrap?manifestOnly=1', init);
+      if (!response || !response.ok) {
+        const status = response ? Number(response.status) || 0 : 0;
+        return { ok: false, authFailed: status === 401 || status === 403, status: status };
+      }
+      const data = await response.json();
+      if (!data || data.version !== 967) return { ok: false, status: 502 };
+      if (data.previewManifestFailed === true || data.previewManifestTruncated === true || !Array.isArray(data.previewManifest)) return { ok: false, truncated: data.previewManifestTruncated === true };
+      if (typeof stillCurrent === 'function' && !stillCurrent()) return { ok: false, stale: true };
+      return { ok: true, rows: data.previewManifest };
+    } catch (_error) {
+      return { ok: false };
+    }
+  }
+
+  // 首屏列表读取：优先聚合接口；失败 / 鉴权失败 / 源过滤生效 / 缺源字段 / ?vfLegacy=1 时退回旧版并行读取。
+  // 活动选项补缺（ensureCaseActivityOptions）与列表读取始终并行，不在聚合返回后再串行等待。
+  async function loadLibraryBootstrapLists(stillCurrent) {
+    const current = typeof stillCurrent === 'function' ? stillCurrent : function() { return true; };
+    let ensureActivitiesPromise;
+    try {
+      ensureActivitiesPromise = Promise.resolve(ensureCaseActivityOptions()).then(function(value) { return value === true; }).catch(function() { return false; });
+    } catch (_error) {
+      ensureActivitiesPromise = Promise.resolve(false);
+    }
+    const attemptedAggregate = !libraryLegacyModeActive() && !libraryHasActiveSourceFilters();
+    if (attemptedAggregate) {
+      const aggregateResult = await loadLibraryBootstrapAggregate(current);
+      if (aggregateResult && aggregateResult.ok) {
+        const aggregate = aggregateResult.data;
+        if (!current()) return { aggregated: true, stale: true };
+        state.librarySources = aggregate.sources;
+        state.libraryOptions = aggregate.options;
+        state.libraryFavorites = new Set(aggregate.favorites.map(function(id) { return String(id); }));
+        const catalogTask = aggregate.catalogFailed === true || typeof applyMaterialCatalogBootstrapRow !== 'function'
+          ? Promise.resolve().then(function() { return refreshMaterialCatalogForCases(); }).catch(function() {})
+          : Promise.resolve().then(function() {
+            applyMaterialCatalogBootstrapRow(Array.isArray(aggregate.catalog) ? (aggregate.catalog[0] || null) : null);
+          });
+        const settled = await Promise.all([ensureActivitiesPromise, catalogTask]);
+        if (!current()) return { aggregated: true, stale: true };
+        // 活动选项有迁移/新增 → 重读一次选项（与旧版一致）
+        if (settled[0]) await loadLibraryOptions();
+        if (!current()) return { aggregated: true, stale: true };
+        return { aggregated: true };
+      }
+      if (aggregateResult && aggregateResult.authFailed) {
+        // 鉴权/权限失败：不退回旧版列表、更不让调用方拿缓存显示
+        return { aggregated: false, authFailed: true };
+      }
+      if (!current()) return { aggregated: false, stale: true };
+      if (!aggregateResult || !aggregateResult.skipped) {
+        if (typeof libraryPerfCount === 'function') libraryPerfCount('aggregateFallbacks', 1);
+      }
+    }
+    const startedAt = typeof libraryPerfNow === 'function' ? libraryPerfNow() : Date.now();
+    const results = await Promise.all([
+      ensureActivitiesPromise,
+      loadLibraryOptions(),
+      loadLibraryFavorites(),
+      loadLibrarySources(),
+      refreshMaterialCatalogForCases()
+    ]);
+    if (!current()) return { aggregated: false, stale: true };
+    if (results[0]) await loadLibraryOptions();
+    if (typeof libraryPerfBackend === 'function') {
+      libraryPerfBackend('dataMs', (typeof libraryPerfNow === 'function' ? libraryPerfNow() : Date.now()) - startedAt, false);
+    }
+    return { aggregated: false };
   }
 
   async function loadLibraryData() {
@@ -7096,22 +7806,50 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       // 先把上一次「改了但请求没落地」的补上，再拉素材：这样刷新后看到的就是最新值
       await flushPendingPreviewWrites();
       state.libraryDataPromise = (async () => {
-        // 活动选项补缺与清单读取并行。多数时候无需补缺；真发生新增/迁移时再重读
-        // 一次选项，保证本轮上传/筛选拿到最新 ID。
-        const ensureActivities = ensureCaseActivityOptions();
-        // 分类、收藏、素材源与物料清单彼此独立，并行取；逐图标签与其余分类的物料预览
-        // 不再卡首屏（见下方后台补齐）。
-        const results = await Promise.all([
-          ensureActivities,
-          loadLibraryOptions(),
-          loadLibraryFavorites(),
-          loadLibrarySources(),
-          // 物料清单是识别的唯一依据：进库时拉一次，团队改了清单立刻反映到标签行与识别
-          refreshMaterialCatalogForCases()
-        ]);
-        if (!current()) return 'stale';
-        if (results[0]) await loadLibraryOptions();
-        if (!current()) return 'stale';
+        // v967：优先走新路径（同源聚合列表 + 本地缓存打底首屏）；助手不存在时保持 v966 原流程。
+        const useBoost = typeof loadLibraryBootstrapLists === 'function' && typeof readLibraryLocalCache === 'function';
+        let cachePlan = null;
+        let manifestPromise = null;
+        if (useBoost) {
+          // 生效中的源过滤（country/activity/category 非 all）时列表只是筛选子集：走旧版、不读/写缓存、不要清单，
+          // 避免把筛选结果当成整库或丢掉其他项目。
+          const sourceFiltered = typeof libraryHasActiveSourceFilters === 'function' && libraryHasActiveSourceFilters();
+          const identity = sourceFiltered ? null : (typeof libraryCacheIdentity === 'function' ? libraryCacheIdentity() : null);
+          const cache = identity ? readLibraryLocalCache(identity) : null;
+          // v967 热启：并行发独立的轻量预览清单请求（manifestOnly=1），绝不阻塞首屏出卡；
+          // 冷启动（没有缓存）或旧版对比模式不发这个额外请求。
+          if (cache && typeof loadLibraryPreviewManifest === 'function') {
+            manifestPromise = loadLibraryPreviewManifest(current);
+          }
+          const listsResult = await loadLibraryBootstrapLists(current);
+          if (!current()) return 'stale';
+          // 鉴权 / 权限失败：不得展示本地缓存（也不能当作加载完成）
+          if (listsResult && listsResult.authFailed) {
+            throw new Error(state.lang === 'zh' ? '登录已失效，请重新登录' : 'Your session has expired. Please sign in again.');
+          }
+          // 与上次缓存按「环境+账号+角色/权限/维护态/修订」同一份缓存做源清单对比
+          if (cache && Array.isArray(state.librarySources) && state.librarySources.length && typeof compareLibrarySourceManifests === 'function') {
+            cachePlan = { identity: identity, cache: cache, comparison: compareLibrarySourceManifests(cache.sources, state.librarySources) };
+          }
+          if (typeof libraryPerfMark === 'function') libraryPerfMark('listsReady');
+        } else {
+          // 活动选项补缺与清单读取并行。多数时候无需补缺；真发生新增/迁移时再重读
+          // 一次选项，保证本轮上传/筛选拿到最新 ID。
+          const ensureActivities = ensureCaseActivityOptions();
+          // 分类、收藏、素材源与物料清单彼此独立，并行取；逐图标签与其余分类的物料预览
+          // 不再卡首屏（见下方后台补齐）。
+          const results = await Promise.all([
+            ensureActivities,
+            loadLibraryOptions(),
+            loadLibraryFavorites(),
+            loadLibrarySources(),
+            // 物料清单是识别的唯一依据：进库时拉一次，团队改了清单立刻反映到标签行与识别
+            refreshMaterialCatalogForCases()
+          ]);
+          if (!current()) return 'stale';
+          if (results[0]) await loadLibraryOptions();
+          if (!current()) return 'stale';
+        }
         // source 到达后立即更新主分类及全部标签数字，不能让计数停在 0。
         refreshLibraryFilterCounts();
         // v966 首屏：只等当前分类自己的物料预览，画完首卡首图就算加载完成；
@@ -7122,16 +7860,50 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         const sourceScope = state.librarySources.map(function(source) {
           return { id: String(source.id), source: source };
         });
-        const firstTasks = [loadLibraryPreviews({ sourceIds: firstPaint.sourceIds, reset: true, isCurrent: current })];
+        // v967：缓存打底——源清单一致（或只局部变化）时直接用上次的预览元数据出首屏，
+        // 只重拉新增/更新项目的预览；已删除项目的缓存行丢弃。子预览/标签变化由后台完整重拉纠偏。
+        let cachedFirstPaint = null;
+        if (cachePlan && typeof applyLibraryCacheFirstPaint === 'function') {
+          cachedFirstPaint = applyLibraryCacheFirstPaint(cachePlan, firstPaint);
+          if (!cachedFirstPaint || !cachedFirstPaint.applied) cachedFirstPaint = null;
+        }
+        // v967 热启后台校验：预览版本清单在后台解析（首屏不等它）；可用时只重验有变化/缺时间戳/
+        // 新增/更新的项目，清单失败、截断或缺失 → 后台退回完整拉取兑底。
+        let previewPlan = null;
+        if (cachedFirstPaint && cachePlan && manifestPromise && typeof libraryPreviewRevalidationPlan === 'function') {
+          previewPlan = {
+            mode: 'manifest',
+            cache: cachePlan.cache,
+            comparison: cachePlan.comparison,
+            alreadyFetched: cachedFirstPaint.previewIds.slice(),
+            manifestPromise: manifestPromise
+          };
+        }
+        const firstTasks = [];
+        if (cachedFirstPaint) {
+          if (cachedFirstPaint.previewIds.length) {
+            firstTasks.push(loadLibraryPreviews({ sourceIds: cachedFirstPaint.previewIds, reset: false, isCurrent: current }));
+          }
+        } else {
+          firstTasks.push(loadLibraryPreviews({ sourceIds: firstPaint.sourceIds, reset: true, isCurrent: current }));
+        }
         if (firstPaint.awaitBookmarks) {
           firstTasks.push(loadLibraryBookmarkGroups().catch(function() { return false; }));
         }
-        await Promise.all(firstTasks);
+        if (firstTasks.length) await Promise.all(firstTasks);
         if (!current()) return 'stale';
         state.libraryDataLoaded = true;
-        startLibraryBackgroundHydration(generation, loadUser, firstPaint.sourceIds, {
-          bookmarks: !!firstPaint.awaitBookmarks
-        }, undefined, sourceScope);
+        if (cachedFirstPaint) {
+          // 缓存命中：首屏只拉了新增/更新项目的预览（可能为空）；后台按预览版本清单只重验有变化的项目
+          // （未变更项目不再重读），清单不可用时退回完整预览验证；逐图标签仍独立全量纠偏。
+          startLibraryBackgroundHydration(generation, loadUser, cachedFirstPaint.previewIds, {
+            bookmarks: !!firstPaint.awaitBookmarks
+          }, undefined, sourceScope, previewPlan);
+        } else {
+          startLibraryBackgroundHydration(generation, loadUser, firstPaint.sourceIds, {
+            bookmarks: !!firstPaint.awaitBookmarks
+          }, undefined, sourceScope);
+        }
         return 'ok';
       })();
       request = state.libraryDataPromise;
@@ -7543,7 +8315,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       .from('vf_library_options')
       .select('id,option_type,name_en,name_zh,sort_order')
       .eq('active', true)
-      .order('sort_order', { ascending: true });
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true });
     if (error) throw error;
     if (!stillCurrent()) return;
     state.libraryOptions = data || [];
@@ -7580,6 +8353,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
           .from('vf_source_files')
           .select('id,title,country_id,activity_id,category_id,tags,visibility,source_path,source_filename,source_mime_type,source_size_bytes,source_ext,uploaded_by' + (full ? ',owner_name,owner_contact,project_note,download_link' : '') + ',created_at,updated_at')
           .order('updated_at', { ascending: false })
+          .order('id', { ascending: true })
           .range(from, from + LIBRARY_SOURCE_PAGE_SIZE - 1);
         ['country', 'activity', 'category'].forEach(type => {
           const value = state.libraryFilters[type];
@@ -7648,6 +8422,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       return batchPreviews;
     }));
     batches.forEach(function(rows) { previews.push(...rows); });
+    // v967：统计本次从服务端完整重读的预览行数（热启未变更项目为 0 条，性能面板直接可读）
+    if (previews.length && typeof libraryPerfCount === 'function') libraryPerfCount('previewRowsRefetched', previews.length);
     // 字体本身没有位图预览时，也要在素材库中生成一个虚拟卡片预览。
     // 这样旧字体资产和新上传字体都能以字体卡片的方式出现。
     const previewedSourceIds = new Set(previews.map(item => item.source_file_id));
@@ -7832,6 +8608,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       const rememberedRatio = oldHost?.style.getPropertyValue('--preview-ratio') || '';
       nextImage.parentNode.replaceChild(cachedImage, nextImage);
       cachedImage.classList.add('loaded', 'is-ready');
+      // v967：挂回的已解码卡图（内存/浏览器缓存）也是真实可用的首图，计入首图耗时
+      if (cachedImage.complete && cachedImage.naturalWidth && typeof libraryPerfMark === 'function') libraryPerfMark('firstImage');
       if (nextHost) {
         nextHost.classList.add('library-preview-shell', 'img-loaded', 'is-preview-ready');
         nextHost.classList.remove('is-preview-loading', 'is-preview-error');
@@ -7845,12 +8623,46 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // 签名地址跨刷新复用：一次 createSignedUrls 往返约 1 秒，封面必须等它回来才能开
   // 始下载；而且每次重签都换 token，浏览器把同一张封面当新资源整张重下。把 50 分钟
   // 内的地址存进 sessionStorage，刷新后直接可用（旧地址仍可 304 复用字节）。
+  // v967：按 环境 + 用户 隔离存（payload 里再带 userId 校验）；旧版未隔离的 v1 key 只清理不再读，
+  // 退出 / 换号时清掉本会话里的签名缓存，避免签名 URL 跨用户复用。
   const LIBRARY_SIGNED_URL_CACHE_KEY = 'vf:library-signed-urls:v1';
+  const LIBRARY_SIGNED_URL_CACHE_PREFIX = 'vf:library-signed-urls:v2:';
   const LIBRARY_SIGNED_URL_CACHE_MAX = 600;
+
+  function librarySignedUrlCacheOwner() {
+    const access = (typeof window !== 'undefined' && window.VFAccountAccess && window.VFAccountAccess.enabled && typeof window.VFAccountAccess.snapshot === 'function')
+      ? window.VFAccountAccess.snapshot()
+      : null;
+    const userId = String((state.session && state.session.user && state.session.user.id) || (access && access.userId) || '');
+    if (!userId) return null;
+    const env = String((access && access.environment) || (typeof location !== 'undefined' && location && location.hostname) || 'local');
+    return { key: LIBRARY_SIGNED_URL_CACHE_PREFIX + env + ':' + userId, userId: userId };
+  }
+
+  function clearLibrarySignedUrlCacheForSession() {
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      const targets = [];
+      for (let index = 0; index < sessionStorage.length; index += 1) {
+        const key = sessionStorage.key(index);
+        if (key && (key === LIBRARY_SIGNED_URL_CACHE_KEY || key.indexOf(LIBRARY_SIGNED_URL_CACHE_PREFIX) === 0)) targets.push(key);
+      }
+      targets.forEach(function(key) { try { sessionStorage.removeItem(key); } catch (_e) {} });
+    } catch (_error) {}
+  }
 
   function hydrateLibraryPreviewUrlCache() {
     try {
-      const parsed = JSON.parse(sessionStorage.getItem(LIBRARY_SIGNED_URL_CACHE_KEY) || '{}');
+      // 旧版未按用户隔离的签名缓存：一律清掉，绝不跨用户复用
+      try { sessionStorage.removeItem(LIBRARY_SIGNED_URL_CACHE_KEY); } catch (_e) {}
+      const owner = librarySignedUrlCacheOwner();
+      if (!owner) return;
+      const stored = JSON.parse(sessionStorage.getItem(owner.key) || 'null');
+      if (!stored || stored.version !== 2 || stored.userId !== owner.userId || !stored.entries || typeof stored.entries !== 'object') {
+        if (stored) { try { sessionStorage.removeItem(owner.key); } catch (_e) {} }
+        return;
+      }
+      const parsed = stored.entries;
       const refreshAfter = Date.now() - 50 * 60 * 1000;
       Object.keys(parsed).forEach(function(path) {
         const entry = parsed[path];
@@ -7865,6 +8677,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   function persistLibraryPreviewUrlCache() {
     try {
+      const owner = librarySignedUrlCacheOwner();
+      if (!owner) return;
       const entries = Object.keys(state.libraryPreviewUrls).map(function(path) {
         return [path, Number(state.libraryPreviewUrlSignedAt[path] || 0)];
       }).filter(function(pair) { return pair[1] > 0; });
@@ -7873,7 +8687,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       entries.slice(0, LIBRARY_SIGNED_URL_CACHE_MAX).forEach(function(pair) {
         cache[pair[0]] = { url: state.libraryPreviewUrls[pair[0]], at: pair[1] };
       });
-      sessionStorage.setItem(LIBRARY_SIGNED_URL_CACHE_KEY, JSON.stringify(cache));
+      sessionStorage.setItem(owner.key, JSON.stringify({ version: 2, userId: owner.userId, entries: cache }));
     } catch (error) { /* 同上 */ }
   }
 
@@ -8041,6 +8855,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       img.onload = function() {
         clearLibraryImageLoadWatchdog(this);
         this.classList.add('loaded');
+        // v967：首张真实加载成功的卡图（naturalWidth > 0 才会触发 load）
+        if (this.naturalWidth > 0 && typeof libraryPerfMark === 'function') libraryPerfMark('firstImage');
         // 成功一次即归还重试预算：长开页面里签名过期后的下次失败仍有一次重试。
         delete this.dataset.libraryThumbRetries;
         var t = this.closest('.library-thumb');
@@ -8067,7 +8883,10 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       } else if (newUrl && !img.complete) {
         watchLibraryImageLoad(img);
       }
-      if (newUrl && img.complete && img.naturalWidth) queueLibraryThumbnailBackfill(item, img);
+      if (newUrl && img.complete && img.naturalWidth) {
+        if (typeof libraryPerfMark === 'function') libraryPerfMark('firstImage');
+        queueLibraryThumbnailBackfill(item, img);
+      }
     });
     console.log('[缩略图] ' + thumbCount + ' 张缩略图, ' + (items.length - thumbCount) + ' 张原图（无缩略图文件）');
     // 同步更新 state.libraryItems 里的 url，供详情弹窗等使用
@@ -8998,6 +9817,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     // 把此前任意分组中已加载的节点挂回新 DOM，保持浏览器内的已解码像素。
     restoreRememberedLibraryPreviewImages(grid);
     wireLibraryCards();
+    // v967：真实卡片 DOM 已吐到网格，记下首次出卡耗时（含缓存打底的首屏）
+    if (visibleItems.length > 0 && typeof libraryPerfMark === 'function') libraryPerfMark('cards');
     bindLibraryInfiniteScroll();
     renderLibraryInspector();
     void signVisibleLibraryUrls(visibleItems);
@@ -15526,6 +16347,41 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     try { localStorage.setItem(MATERIAL_CATALOG_STORAGE_KEY, JSON.stringify(materialCatalogPrepare(list))); } catch (_e) {}
   }
 
+  // v967：把服务端团队清单行应用到内存与本机缓存（loadMaterialCatalog 与首屏聚合接口共用同一口径）
+  function applyMaterialCatalogServerRow(row, localFallback) {
+    const local = Array.isArray(localFallback) ? localFallback : readLocalMaterialCatalog();
+    materialCatalogRowId = row ? String(row.id || '') : '';
+    const rawServerList = materialCatalogPrepare(row && row.entries);
+    const serverList = rawServerList;
+    materialCatalogServerDuplicateGroups = materialCatalogMergedGroups;
+    if (!serverList.length) {
+      // 团队表还没有内容：本机条目优先显示（没有就显示预设）。本机条目算「未同步」，
+      // 第一次编辑或点「导入到团队表」时整体写进服务端；保存目标直接算服务端（表已就绪）。
+      materialCatalogServerDuplicateGroups = 0;
+      materialCatalogSource = 'server';
+      // 显示 = 本机内容补齐各端词表（团队表还没内容，第一次编辑/导入时整体落库）
+      materialCatalogCache = materialCatalogWithIds(materialCatalogPrepare(local.length ? local : materialCatalogPreset()));
+      materialCatalogPendingLocal = local.length ? materialCatalogWithIds(local) : [];
+      return materialCatalogCache;
+    }
+    materialCatalogSource = 'server';
+    const serverKeys = new Set(serverList.map(materialCatalogKey));
+    materialCatalogPendingLocal = local.filter(function(entry) { return !serverKeys.has(materialCatalogKey(entry)); });
+    materialCatalogCache = materialCatalogWithIds(serverList);
+    // 本机缓存 = 服务端内容 + 仍未同步的行：本机条目不能因为这次覆盖就丢
+    writeLocalMaterialCatalog(materialCatalogCache.concat(materialCatalogPendingLocal));
+    return materialCatalogCache;
+  }
+
+  // v967：首屏聚合接口带回的团队清单行
+  function applyMaterialCatalogBootstrapRow(row) {
+    if (!state.supabase) return materialCatalogCache;
+    materialCatalogTableReady = true;
+    materialCatalogLastError = null;
+    materialCatalogLastLoadAt = Date.now();
+    return applyMaterialCatalogServerRow(row || null);
+  }
+
   async function loadMaterialCatalog() {
     const local = readLocalMaterialCatalog();
     const useFallback = function() {
@@ -15553,28 +16409,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     materialCatalogTableReady = true;
     materialCatalogLastError = null;
     materialCatalogLastLoadAt = Date.now();
-    const row = (result.data || [])[0];
-    materialCatalogRowId = row ? String(row.id || '') : '';
-    const rawServerList = materialCatalogPrepare(row && row.entries);
-    const serverList = rawServerList;
-    materialCatalogServerDuplicateGroups = materialCatalogMergedGroups;
-    if (!serverList.length) {
-      // 团队表还没有内容：本机条目优先显示（没有就显示预设）。本机条目算「未同步」，
-      // 第一次编辑或点「导入到团队表」时整体写进服务端；保存目标直接算服务端（表已就绪）。
-      materialCatalogServerDuplicateGroups = 0;
-      materialCatalogSource = 'server';
-      // 显示 = 本机内容补齐各端词表（团队表还没内容，第一次编辑/导入时整体落库）
-      materialCatalogCache = materialCatalogWithIds(materialCatalogPrepare(local.length ? local : materialCatalogPreset()));
-      materialCatalogPendingLocal = local.length ? materialCatalogWithIds(local) : [];
-      return materialCatalogCache;
-    }
-    materialCatalogSource = 'server';
-    const serverKeys = new Set(serverList.map(materialCatalogKey));
-    materialCatalogPendingLocal = local.filter(function(entry) { return !serverKeys.has(materialCatalogKey(entry)); });
-    materialCatalogCache = materialCatalogWithIds(serverList);
-    // 本机缓存 = 服务端内容 + 仍未同步的行：本机条目不能因为这次覆盖就丢
-    writeLocalMaterialCatalog(materialCatalogCache.concat(materialCatalogPendingLocal));
-    return materialCatalogCache;
+    return applyMaterialCatalogServerRow((result.data || [])[0], local);
   }
 
   async function saveMaterialCatalog(list) {

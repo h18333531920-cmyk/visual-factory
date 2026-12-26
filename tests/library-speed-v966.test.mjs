@@ -452,7 +452,7 @@ test('②b loadLibraryData 在首批发出前固定 source 范围与引用，后
   assert.ok(scopeIdx > 0 && scopeIdx < firstIdx, '范围和引用必须在首批请求发出前拍下');
   assert.ok(firstIdx < hydrateIdx, '后台补齐须在首批完成后启动');
   assert.match(block.slice(hydrateIdx), /undefined, sourceScope\)/, '把首批前的范围快照交给后台补齐');
-  assert.match(app, /startLibraryBackgroundHydration\(plan\.generation, plan\.loadUser, plan\.firstIds, plan\.loaded, failed, plan\.sourceScope\)/, '重试沿用同一份范围快照');
+  assert.match(app, /startLibraryBackgroundHydration\(plan\.generation, plan\.loadUser, plan\.firstIds, plan\.loaded, failed, plan\.sourceScope(?:, plan\.previewPlan)?\)/, '重试沿用同一份范围快照');
 });
 
 // ── ③ 后台补齐失败：有限重试 + 可重试状态，重试只跑失败项 ────────────────────────

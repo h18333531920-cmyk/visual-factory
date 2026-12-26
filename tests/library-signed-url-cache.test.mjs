@@ -1,6 +1,7 @@
-// 封面「签好的地址跨刷新复用」与「扫光限趟」（v730）的静态不变量。
+// 封面「签好的地址跨刷新复用」与「扫光限趟」（v730 / v967）的静态不变量。
 // 背景：冷加载时封面要等 createSignedUrls 往返（~1s）才能开始下载，而且每次重签都换
 // token，浏览器把每张封面当新资源整张重下；用户反复看到案例墙第一张卡在扫光。
+// v967：sessionStorage 里的签名地址缓存必须按 环境 + 用户 隔离，退出/换号清掉且不再读旧版共享 key。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,33 +12,48 @@ const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(join(here, '..', 'app.js'), 'utf8');
 const stylesSource = readFileSync(join(here, '..', 'styles.css'), 'utf8');
 
-test('签名地址缓存：hydrate 只收 50 分钟内的条目，且先于首次渲染装载', () => {
+test('签名地址缓存：按环境+用户隔离、清理旧共享 key、只收 50 分钟内的条目，且先于首次渲染装载', () => {
   assert.match(appSource, /const LIBRARY_SIGNED_URL_CACHE_KEY = 'vf:library-signed-urls:v1';/);
+  assert.match(appSource, /const LIBRARY_SIGNED_URL_CACHE_PREFIX = 'vf:library-signed-urls:v2:';/);
   const fnStart = appSource.indexOf('function hydrateLibraryPreviewUrlCache()');
   const fnEnd = appSource.indexOf('function persistLibraryPreviewUrlCache()', fnStart);
   assert.ok(fnStart > 0 && fnEnd > fnStart, 'hydrate/persist 必须都存在');
   const body = appSource.slice(fnStart, fnEnd);
-  assert.match(body, /sessionStorage\.getItem\(LIBRARY_SIGNED_URL_CACHE_KEY\)/);
+  assert.match(body, /sessionStorage\.removeItem\(LIBRARY_SIGNED_URL_CACHE_KEY\)/, '旧版未隔离缓存要清掉');
+  assert.match(body, /const owner = librarySignedUrlCacheOwner\(\);/);
+  assert.match(body, /sessionStorage\.getItem\(owner\.key\)/);
+  assert.match(body, /stored\.version !== 2 \|\| stored\.userId !== owner\.userId/, '用户/版本不匹配不装载');
   assert.match(body, /const refreshAfter = Date\.now\(\) - 50 \* 60 \* 1000;/);
   assert.match(body, /if \(!entry \|\| !entry\.url \|\| signedAt < refreshAfter\) return;/);
   // 与 signLibraryPreviewUrls 的新鲜度口径必须是同一个数字，否则会出现
   // 「刚 hydrate 进来的地址被判定过期、又被重签」的来回
   assert.match(appSource, /const refreshBefore = Date\.now\(\) - 50 \* 60 \* 1000;/);
-  // 首次渲染（restoreSession → renderLibrary）之前就要把缓存装进 state
+  // key 组成：环境 + 用户
+  const ownerFn = appSource.slice(appSource.indexOf('function librarySignedUrlCacheOwner()'), fnStart);
+  assert.match(ownerFn, /LIBRARY_SIGNED_URL_CACHE_PREFIX \+ env \+ ':' \+ userId/);
+  // 首次渲染（restoreSession → renderLibrary）之前就要把缓存装进 state；登录就绪后（showApp）再按用户装载
   const initStart = appSource.indexOf('function init() {');
   const initBlock = appSource.slice(initStart, appSource.indexOf('function cacheEls()', initStart));
   const hydrateCall = initBlock.indexOf('hydrateLibraryPreviewUrlCache();');
   const restoreCall = initBlock.indexOf('restoreSession()');
   assert.ok(hydrateCall > 0 && restoreCall > hydrateCall, 'hydrate 必须在 restoreSession 之前调用');
+  const showStart = appSource.indexOf('function showApp() {');
+  const showBlock = appSource.slice(showStart, appSource.indexOf('function loadChartLibrary()', showStart));
+  assert.ok(showBlock.indexOf('hydrateLibraryPreviewUrlCache();') > 0, 'showApp 登录就绪后按用户装载签名缓存');
+  assert.ok(showBlock.indexOf('hydrateLibraryPreviewUrlCache();') < showBlock.indexOf('navigate('), '在渲染素材库之前装载');
+  // 退出/换号清掉会话里的签名缓存
+  const resetBlock = appSource.slice(appSource.indexOf('function resetLibraryStateForAccountSwitch() {'), appSource.indexOf('async function loadLibraryData() {'));
+  assert.match(resetBlock, /if \(typeof clearLibrarySignedUrlCacheForSession === 'function'\) clearLibrarySignedUrlCacheForSession\(\);/);
 });
 
-test('落盘时机：pagehide + 页面转后台，且条目数有上限', () => {
+test('落盘时机：pagehide + 页面转后台，按用户 key 存并带 userId，条目数有上限', () => {
   const fnStart = appSource.indexOf('function persistLibraryPreviewUrlCache()');
-  const body = appSource.slice(fnStart, fnStart + 900);
+  const body = appSource.slice(fnStart, fnStart + 1100);
   assert.match(appSource, /const LIBRARY_SIGNED_URL_CACHE_MAX = 600;/);
+  assert.match(body, /const owner = librarySignedUrlCacheOwner\(\);/);
   assert.match(body, /entries\.sort\(function\(a, b\) \{ return b\[1\] - a\[1\]; \}\);/);
   assert.match(body, /entries\.slice\(0, LIBRARY_SIGNED_URL_CACHE_MAX\)/);
-  assert.match(body, /sessionStorage\.setItem\(LIBRARY_SIGNED_URL_CACHE_KEY, JSON\.stringify\(cache\)\)/);
+  assert.match(body, /sessionStorage\.setItem\(owner\.key, JSON\.stringify\(\{ version: 2, userId: owner\.userId, entries: cache \}\)\)/);
   assert.match(appSource, /window\.addEventListener\('pagehide', persistLibraryPreviewUrlCache\);/);
   assert.match(appSource, /if \(document\.visibilityState === 'hidden'\) persistLibraryPreviewUrlCache\(\);/);
 });
