@@ -13,19 +13,19 @@
 
 **新接手先读 `AGENTS.md` 和本节，再看 §11 开头的加载排查。** 文件地图见 §3，素材与搜索见 §7.1，部署与已知坑见 §8、§10。§11 后面的历次交接和 §14 的旧测试数字都是带日期的记录。版本以线上实际脚本和 Git 为准。
 
-**素材库登录和首屏优化 v969 已发测试站，正式站仍为 v960。** 同一开发者账号下，v969 交替开关并行读取及图片优先加载各 5 次，首图中位时间 2.67 → 1.59 秒。测试与正式共用素材库，账号权限库分开。测试口径与发布记录见 §11。
+**v970 已发测试站。** 本轮修正了识别进度误报和搜索筛选、逐图展示。正式站仍为 v960。测试和正式共用素材库，账号权限库分开。§7.8 解释搜索和标签关联，§11 记录发布及验收。
 
 | 项目 | 当前值 | 依据 |
 |---|---|---|
 | 正式站 | `https://gccdesign.app`（Cloudflare Pages 项目 `visual-factory`） | 实测 |
 | 正式站当前部署 | [gccdesign.app](https://gccdesign.app/) · **v960** · `20261019-upload-response-v960`，业务提交 `9769985`，发布提交 `b16e184`，[Actions 39266718667](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/39266718667) 于 10 月 19 日成功 | 12 月 26 日核对首页与主脚本，Cloudflare 部署 UUID 未回读 |
-| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v969 的改动 | 发布测试版后再次核对正式站脚本版本 |
-| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-library-startup-v969#library) · **v969** · `20261226-library-startup-v969` · `b13d41d` · [Actions 51926806859](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51926806859) | 2026-12-26 17:15:40（北京时间）部署作业 `160546555849` 成功，Cloudflare UUID 未取回。首页、样式、主程序和账号脚本均匹配本地构建 |
+| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v970 的改动 | 测试发布后重新核对过正式站脚本 |
+| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-tags-search-v970#library) · **v970** · `20261226-tags-search-v970` · `e88ef74` · [Actions 51930214566](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51930214566) | 部署作业 `160557270404` 于 2026-12-26 17:47:14（北京时间）成功。Cloudflare UUID 未取回。首页、样式、主程序和账号脚本与构建产物匹配 |
 | 健康检查 | `https://gccdesign.app/api/health` → `ready/aiReady/openaiReady/lk888Ready/volcImageReady/volcOutpaintReady` 全 `true`。**实测延迟 1.7–2.9 秒**（Pages Function 冷启动 + 上游调用是这个项目的基线，"点一下要等几秒"多半来在这） | 实测 2026-10-14 |
 | 代码仓库 | `https://github.com/h18333531920-cmyk/visual-factory`（**public**） | 实测 |
 | git `main` | 本地和远端均为 `3a8ad0f`（v481，2026-08-27），不能用作开发或发布基线 | 本地 Git + `git ls-remote origin`，2026-12-26 |
-| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v969**（`b13d41d`，已推送），前版 `ed68784` | 2026-12-26，分支名中的 v871 是历史名称 |
-| 自动化测试 | v969 本地测试 **952/952** 通过，语法校验和 `npm run build:pages` 通过 | 2026-12-26 独立复核 |
+| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v970**（`e88ef74`，已推送），前版 `b13d41d` | 2026-12-26，分支名中的 v871 是历史名称 |
+| 自动化测试 | v970 本地测试 **961/961** 通过，语法校验和 `npm run build:pages` 通过 | 2026-12-26 独立复核 |
 | 后台识别 worker | **腾讯云已装好并跑通**：`/opt/case-tags/`（脚本 + `_ai.js` + `.local/recognize.env` 0600），主机已装 Node 20.20.2 与 ffmpeg 6.1.1，cron 每 5 分钟一批。⚠️ **worker 上仍是 v924 版脚本**（v926 又改过它、加了 `manual_effect_tags` 保护，需用户重传，见 §11 v926 条）；库里已经存在人工动效标签，旧 worker 再处理对应物料时有覆盖风险 | 实测 2026-10-16（只读检查服务器脚本） |
 | 逐图 AI 标签覆盖 | **已铺满全库**：`vf_preview_ai_tags` **1942 行 / 97 个有物料的案例项目**，**全部 `status='success'`（失败 0）**；`effect_tags` 非空 83 行，`manual_tags` 非空 3 行，`manual_effect_tags` 非空 1 行，`excluded_tags` 非空 0 行。页面计数显示 98，是因为另有一条无物料的空重复记录 `SMB King Kong Promotion Header Image`（id `2ad35832-e6b5-48b7-af56-d3ed26ec5468`）；它不是识别漏项 | 实测 2026-10-16（分页查库） |
 | 数据库 | Supabase 项目 `juuqvjmhzdgfggzrivbb`；测试站与正式站**共用同一个库和 `vf-library` 存储桶** | 实测（查库）+ 代码可查 |
@@ -229,7 +229,7 @@
 
 ### 7.5 AI 能力
 - 元素识别 `/api/analyze-elements`（GLM-4V-Flash，`functions/_ai.js`，测试 `tests/element-ai-suggest.test.mjs`）。
-- 逐图 AI 标签实验 `/api/case-preview-ai-tags` + "一键识别"（只对实验项目，`CASE_PREVIEW_AI_EXPERIMENT_SOURCE_ID` = AugPicks campaign）。
+- 逐图标签适用于案例库项目。`augpicks-v1` 是沿用的分区名。项目弹窗的批量识别按钮已撤，保留逐图人工维护及底层识别逻辑。当前入口与脚本见 §7.8。
 - 生图：网关 `https://jimeng.gccdesign.app`（服务端托管凭证）；前端 `VF_MANAGED_JIMENG` 只在这三个域名下启用：`gccdesign.app` / `visual-factory.pages.dev` / `asset-gallery-test.visual-factory.pages.dev`。
 - **生图预设/配色快照是按登录账号私有的**（存 `vf_source_files` 中带 `PALETTE_CONFIG_TAG` 的行 + Storage JSON，读逻辑 `app.js:18251 VF_LOAD_COLOR_PALETTES`）。**换账号或新账号就会退回内置默认预设** —— 这是设计，不是 bug（2026-09-21 已在 `MAINTENANCE.md` 记录过同一现象）。
 
@@ -242,9 +242,9 @@
 
 | # | 一处 | 唯一的真相 / 入口 | 改它时连带要确认 |
 |---|---|---|---|
-| 1 | **上传**（写入标签） | 物料标签：`vf_source_files.tags`（含 `vf:` 内部标记）；物料类型：`vf_asset_previews.material_type`；逐图标签：`vf_preview_ai_tags`（写入端点 `/api/case-preview-ai-tags`，客户端 `startCasePreviewAiRun()`） | 写库是不是"先读最新再合并"（别拿空数组起底）；新标签会不会被触发器收进词表 |
-| 2 | **词表**（标签字典） | 表 `vf_tag_vocabulary`；**同步的唯一入口是 `sql/025` 的触发器**（收全 + 清孤儿）；前端只维护「英文名 / 相关词」两列（`reloadTagVocabulary()` / `saveTagVocabularyPatch()`） | SQL 没执行时的降级（前端仍能读，只是不自动收全）；`source='manual'` 的行不许被覆盖 |
-| 3 | **搜索**（匹配） | **唯一入口** `libraryItemQueryMatchRank()`；文本 = `libraryItemSearchText()`（含逐图标签、物料类型、国家/活动/类别、拼音与英文扩展表）；归一 = `tagVocabularyQueryTerms()`（中英归一 + 相关词**正反两向**）；AI 扩展 = `libraryExpansionTerms` | 新增的标签来源有没有进搜索文本；筛选维度（`librarySourceMatchesFilterValue()`）要不要同步支持 |
+| 1 | **上传**（写入标签） | `vf_source_files.tags` 保存项目标签，`vf_asset_previews.material_type` 保存逐图类型，`vf_preview_ai_tags` 保存画面元素与动效。后台脚本与 `/api/case-preview-ai-tags` 都能写最后一张表 | 写库前读最新再合并，保留人工标签和排除项，确认新标签能进入词表 |
+| 2 | **词表**（标签字典） | `vf_tag_vocabulary`。同步见 `sql/025`、`026`、`031`，前端维护英文名、相关词，改中文名和删除会调用全库管理函数 | 不覆盖人工维护的词，核对用量和全库改名对各标签列的覆盖 |
+| 3 | **搜索**（匹配） | `libraryItemQueryMatchRank()` 排序，`libraryItemSearchText()` 组装文本，`tagVocabularyQueryTerms()` 归一和双向关联，`caseMaterialMatchesQuery()` 逐图复核 | 确认新标签通过项目召回、逐图展示和相应维度筛选，三者用途不同 |
 | 4 | **展示**（结果长什么样） | `renderLibraryGrid()` → `collapseCaseProjectItems()`（无关键词=项目卡；有关键词=按命中物料铺开；同语言组只占一位）+ `renderCaseProjectCard()` | 计数/角标含义会跟着变；点卡片的落点（`openCaseProjectModal(sourceId, focusType)`） |
 | 5 | **中英适配** | 显示名 `libraryDisplayLabel()`；归一索引 `tagVocabularyByName` / `tagVocabularyByEn`（读入在 `loadTagVocabulary()`）；补英文的路：页面加载/切语言的 `ensureTagTranslations()` → `/api/tag-translate` 落库，或词表页「补翻译」按钮 | 新标签有没有英文名（没有就显示中文）；英文界面显示时动作值仍必须用**原始中文标签** |
 
@@ -252,6 +252,29 @@
 ① 它会不会进词表（`sql/025` 的收全覆盖到没有）？② 搜索（框 + 筛选）看不看得到它？③ 双语显示认不认它（有没有英文名）？
 
 **测试是这套清单的执行者**：接线类断言已经有一批（例：`case-preview-ai-library-wide-v903.test.mjs` 把"搜索文本 + 排序 + 铺开"串起来跑；`library-case-expand-v904.test.mjs` 管铺开；`element-ai-suggest.test.mjs` 管识别解析）。**改了其中一处而忘了另一处，这些测试会红** —— 比人肉检查可靠。
+
+### 7.8 搜索、逐图识别和管理功能怎么关联（v970）
+
+**例子**　一个活动项目里有摩托车开屏、Kiki 开屏和同款阿语版。选分类时主要看项目，搜活动名应展开符合所选类型的不同设计，搜 Kiki 应定位到具体物料并合并同款语言版。若图上有 Kiki，但文字和标签都没有相关线索，当前版本仍可能漏图。
+
+| 使用者做的事 | 系统读写了什么 | 对结果的影响 |
+|---|---|---|
+| 上传案例 | 项目记录带平台、国家、活动、策略、格式和数量。每张图另有文件名、尺寸、语言、物料类型 | 项目固定信息可以被同项目物料继承。类型用于开机海报、弹窗等分类。旧版上传只看一张图的建议函数仍在代码里，当前表单不调用 |
+| 看物料内容 | 后台脚本 `scripts/recognize-case-tags.mjs` 按预览识别，支持动图和视频抽帧。逐图表有 AI 元素、人工元素、排除项、AI 动效、人工动效，另有状态和内容标识 | 详情弹窗或已有标签的检索读取这些字段。手动标签和 AI 标签单独保存，按文件路径和大小判断旧识别是否仍适用。顶部提示读取状态，不下发任务 |
+| 上传图库图片 | `/api/analyze-gallery-tag` 给图库单图匹配品类。案例的语言识别还会使用文件名和 `/api/analyze-language` | 这些结果分别影响图库分类、语言归组。图库品类和案例逐图识别是不同入口 |
+| 输入搜索词 | `renderLibraryGrid` 先保留当前库、标签、收藏和六类筛选，匹配项目名、负责人、文件名、固定标签、类型及逐图元素和动效 | 先按原词和词表等规则找，没结果才尝试联想，最后尝试近似匹配。选中的国家、收藏等条件各轮都保留 |
+| 开启 AI 搜索 | `/api/expand-query` 接收文本和候选词。前端可能同时查询原词与规范词，后端合并词表，模型实际输入上限见 `functions/_ai.js` 的 `expandQueryWithGlm`（当前 200 词）。前端缓存有 7 天期限，也会尝试刷新 | AI 联想只影响搜索词和活动、策略、元素三种语义筛选。关闭后已有 AI 标签、手工词表、英文名、子类映射和近似匹配仍可使用。搜索请求不写图片标签 |
+| 看结果和点卡片 | `collapseCaseProjectItems` 逐图选命中，`casePreviewAiGroupsOf` 做同款语言归组，`openCaseProjectModal` 可以按预览 ID 定位 | 同款优先英文代表，项目标题等仅项目级命中可回落到代表图；搜索不修改默认封面。项目数、结果卡数、实际文件数是三个口径 |
+| 改团队管理里的物料清单 | `vf_material_catalog` 管平台、大类、子类、尺寸；`detectCaseMaterialType` 和 `materialCatalogSubNameTypes` 用于上传分类和子类检索 | 按清单批量重新归类会写共享数据，不等于重跑画面识别。人员名单主要提供负责人候选。账号权限另由 D1 控制 |
+| 改标签词表 | `vf_tag_vocabulary` 管中文词、英文名和相关词，`vf_tag_usage` 统计使用范围；改中文名或删除通过 `vf_rename_tag`、`vf_delete_tag` 影响多张表 | 编辑相关词会改变能搜到什么。按仓库 SQL，031 把人工动效纳入词表同步，029、030 没有完整覆盖人工动效的改名、删除和使用量。需先只读核对线上定义 |
+| 查看数据看板 | `vf_asset_events` 记录操作。热门素材按源 ID 汇总，下载次数加使用次数排序，同分再看查看次数。生图事件按账号和任务去重。点热门卡会重置筛选后定位源 | 看到的热门数不是搜索命中数。当前未找到把搜索词当作热门素材排序依据的路径，顶部识别数也不计为生图或积分 |
+
+**下一步建议，尚未上线**
+
+1. 先以一个有多套设计的案例项目试验。挑选已知应命中的图，也选同项目中外观接近却不应命中的图。用摩托车、Kiki、食物组合、节日和英文词各建一组样例。单独设一组故意不提供对应标签的盲测。
+2. 在原库之外按预览 ID、内容版本和模型版本保存图像向量。选择能对齐中文查询和图片的多模态模型，对缩略图和关键帧离线建索引。小角色可额外取局部图，品牌角色可用已确认的参考图。海报文字另走 OCR。修改或删除图片时同步更新索引，不改原标签。
+3. 现有文字和标签结果先显示，视觉结果并行补入，即使已有命中也继续找漏标图。高相关结果放前面，只有场景关联的放进可收起的「相关灵感」。不让相似度低的词挤掉直接命中。切换筛选、账号或输入新词要作废旧响应。沿用同款归组、物料定位和全部权限边界。
+4. 同一批问法对比检索前后，记录前 10 条里有几张确实相关、已知目标找回多少、重复率和首批结果时间。对比通过前仅在独立开关下启用。关闭后保留原检索，外部传图、费用和新存储另行确认。
 
 ---
 
@@ -416,6 +439,13 @@ git status --short && git log --oneline -3 && git rev-parse --abbrev-ref HEAD
 ---
 
 ## 11. 待办与未决事项
+
+### 2026-12-26 · v970 识别进度和关键词搜索（仅测试站）
+
+- **发布**　`e88ef74`，[Actions 51930214566](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51930214566) 测试作业 `160557270404` 于 17:47:14（北京时间）成功。正式站仍为 v960。DeepSeek 负责提示条界面与两份测试，Codex 负责读取、搜索、审查与发布。没有批量识别、迁移、修改真实标签或增加搜索日志。
+- **原因**　前端已先得到预览，逐图标签仍在分页加载。原逻辑把未读到成功记录的预览都计成排队。模拟 1,942 条成功记录，旧版在标签读到 0、1,000、1,942 条时分别提示 1,942、942、隐藏。新版先收齐再更新，读取中、失败、清单不全时不显示待识别数。完成后立即刷新提示，真实待处理明细仍可展开，最多显示 50 条。此数是前端估计，不能用于推断后台任务量或费用。
+- **五处联动**　上传写入保持不变，词表和数据库保持不变。搜索三轮共用已筛选候选集，项目公共文本每轮渲染只拼一次，切词或关 AI 后旧联想不得再套用。结果展示让动效标签、词表及子类别匹配到具体物料，收藏封面只从收藏范围内选取。已有中英文词表同时参与逐图判断，顶部短提示和开关说明有中英文。新增 `tests/library-tags-search-v970.test.mjs`，保留原来的同款多语言合并。
+- **实测边界**　测试站开发者账号看到 327 个源、案例 98、图库 124、模板 105。C 端 → 开机海报 → 开斋节仍为 3 个项目、23 个不同预览。正常界面及监测页面检查时提示均隐藏，未出现横向溢出。侧栏读取有延迟，加载中间态用本地可控分页测试验证。未核对服务器正在运行的脚本版本及线上 SQL，相关风险见 §7.8。
 
 ### 2026-12-26 · v969 登录、图片与分页验收（仅测试站）
 
