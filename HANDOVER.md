@@ -13,19 +13,19 @@
 
 **新接手先读 `AGENTS.md` 和本节，再看 §11 开头的加载排查。** 文件地图见 §3，素材与搜索见 §7.1，部署与已知坑见 §8、§10。§11 后面的历次交接和 §14 的旧测试数字都是带日期的记录。版本以线上实际脚本和 Git 为准。
 
-**素材库登录和首屏优化 v968 已发测试站，正式站仍为 v960。** 测试与正式共用素材库，账号权限库分开。验收结果见 §11。
+**素材库登录和首屏优化 v969 已发测试站，正式站仍为 v960。** 同一开发者账号下，v969 交替开关并行读取及图片优先加载各 5 次，首图中位时间 2.67 → 1.59 秒。测试与正式共用素材库，账号权限库分开。测试口径与发布记录见 §11。
 
 | 项目 | 当前值 | 依据 |
 |---|---|---|
 | 正式站 | `https://gccdesign.app`（Cloudflare Pages 项目 `visual-factory`） | 实测 |
 | 正式站当前部署 | [gccdesign.app](https://gccdesign.app/) · **v960** · `20261019-upload-response-v960`，业务提交 `9769985`，发布提交 `b16e184`，[Actions 39266718667](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/39266718667) 于 10 月 19 日成功 | 12 月 26 日核对首页与主脚本，Cloudflare 部署 UUID 未回读 |
-| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v968 的改动 | 发布测试版后再次核对正式站脚本版本 |
-| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-library-faststart-v968#library) · **v968** · `20261226-library-faststart-v968` · `ed68784` · [Actions 51926217744](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51926217744) | 2026-12-26 17:10:08（北京时间）部署作业 `160544702685` 成功，Cloudflare UUID 未取回。首页、样式、主程序和账号脚本匹配本地构建 |
+| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v969 的改动 | 发布测试版后再次核对正式站脚本版本 |
+| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-library-startup-v969#library) · **v969** · `20261226-library-startup-v969` · `b13d41d` · [Actions 51926806859](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51926806859) | 2026-12-26 17:15:40（北京时间）部署作业 `160546555849` 成功，Cloudflare UUID 未取回。首页、样式、主程序和账号脚本均匹配本地构建 |
 | 健康检查 | `https://gccdesign.app/api/health` → `ready/aiReady/openaiReady/lk888Ready/volcImageReady/volcOutpaintReady` 全 `true`。**实测延迟 1.7–2.9 秒**（Pages Function 冷启动 + 上游调用是这个项目的基线，"点一下要等几秒"多半来在这） | 实测 2026-10-14 |
 | 代码仓库 | `https://github.com/h18333531920-cmyk/visual-factory`（**public**） | 实测 |
 | git `main` | 本地和远端均为 `3a8ad0f`（v481，2026-08-27），不能用作开发或发布基线 | 本地 Git + `git ls-remote origin`，2026-12-26 |
-| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v968**（`ed68784`，已推送），前版 `52bcaef` | 2026-12-26，分支名中的 v871 是历史名称 |
-| 自动化测试 | v968 本地测试 **951/951** 通过，语法校验和 `npm run build:pages` 通过 | 2026-12-26 独立复核 |
+| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v969**（`b13d41d`，已推送），前版 `ed68784` | 2026-12-26，分支名中的 v871 是历史名称 |
+| 自动化测试 | v969 本地测试 **952/952** 通过，语法校验和 `npm run build:pages` 通过 | 2026-12-26 独立复核 |
 | 后台识别 worker | **腾讯云已装好并跑通**：`/opt/case-tags/`（脚本 + `_ai.js` + `.local/recognize.env` 0600），主机已装 Node 20.20.2 与 ffmpeg 6.1.1，cron 每 5 分钟一批。⚠️ **worker 上仍是 v924 版脚本**（v926 又改过它、加了 `manual_effect_tags` 保护，需用户重传，见 §11 v926 条）；库里已经存在人工动效标签，旧 worker 再处理对应物料时有覆盖风险 | 实测 2026-10-16（只读检查服务器脚本） |
 | 逐图 AI 标签覆盖 | **已铺满全库**：`vf_preview_ai_tags` **1942 行 / 97 个有物料的案例项目**，**全部 `status='success'`（失败 0）**；`effect_tags` 非空 83 行，`manual_tags` 非空 3 行，`manual_effect_tags` 非空 1 行，`excluded_tags` 非空 0 行。页面计数显示 98，是因为另有一条无物料的空重复记录 `SMB King Kong Promotion Header Image`（id `2ad35832-e6b5-48b7-af56-d3ed26ec5468`）；它不是识别漏项 | 实测 2026-10-16（分页查库） |
 | 数据库 | Supabase 项目 `juuqvjmhzdgfggzrivbb`；测试站与正式站**共用同一个库和 `vf-library` 存储桶** | 实测（查库）+ 代码可查 |
@@ -416,6 +416,13 @@ git status --short && git log --oneline -3 && git rev-parse --abbrev-ref HEAD
 ---
 
 ## 11. 待办与未决事项
+
+### 2026-12-26 · v969 登录、图片与分页验收（仅测试站）
+
+- **实现**　CatPaw Desk 的 DeepSeek 完成 v968 初版，Codex 接手整合、修复、回归、发布 v968 和 v969。直接访问 `#library` 时，`public/account-access.js` 在主脚本下载期间并行发起在线权限验证及一次只读聚合，沿用 `functions/api/library-bootstrap.js` 的服务端权限检查。会话令牌变更、过期或权限范围不匹配时丢弃旧预取。列表请求在主程序中只消费一次，权限校验通过后才渲染。监测面板版本改为随主程序更新。无登录请求账号、清单、聚合三个接口均实测为 401。
+- **对照方法**　在同一开发者会话，交替访问[对照](https://asset-gallery-test.visual-factory.pages.dev/?vfPerf=1&vfBaseline=1#library)和[优化](https://asset-gallery-test.visual-factory.pages.dev/?vfPerf=1#library)。`vfBaseline` 关闭本轮登录并行与首屏签名优先，但保留新分页、样式和脚本加载方式。`vfLegacy` 用于绕过 v967 本地列表缓存及聚合。正常 URL 不显示计时面板。
+- **实测**　开发者账号、全部分类、列表缓存命中，浏览器图片和临时签名缓存未清。5 组同版交替对照的中位数为登录就绪 1.43 → 1.04 秒，首卡 2.67 → 1.58 秒，首张卡图加载 2.67 → 1.59 秒，后台数据就绪 5.03 → 4.01 秒。另按 v967、v968、v969 发布顺序连续刷新各 5 次，首图中位数分别 3.03、2.05、2.11 秒。条件和网络有波动，不能从这次测量推断冷启动或 v969 单独相对 v968 的增益。登录就绪含页面和脚本加载，在线权限等待只计应用等待的剩余时间。
+- **回归**　未滚动时 48 卡，滚动逐批补至 304 个唯一预览 ID，包含 327 个源的编组和折叠。C端 98 个项目，开机海报由 48 补齐 50，搜开斋节仍为 3 项目、23 卡。社媒物料 19 条，编组后 9 张图都完成加载。保留 `tests/library-startup-integration-v968.test.mjs` 和 `tests/library-faststart-v968.test.mjs`。未执行真实素材上传、删除或权限调整。
 
 ### 2026-12-26 · v968 登录与首图优化（测试站）
 
