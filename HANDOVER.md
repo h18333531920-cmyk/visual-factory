@@ -13,19 +13,19 @@
 
 **新接手先读 `AGENTS.md` 和本节，再看 §11 开头的加载排查。** 文件地图见 §3，素材与搜索见 §7.1，部署与已知坑见 §8、§10。§11 后面的历次交接和 §14 的旧测试数字都是带日期的记录。版本以线上实际脚本和 Git 为准。
 
-**当前优先级是缩短素材库打开时间。** 用户已确认 v964 搜索展开恢复。v965 已在测试站，但慢加载仍存在。本轮排查后用户要求先交接，未开始新一轮代码优化，未发正式站。测试与正式共用素材库，账号权限库分开。
+**素材库首屏优化 v966 已发测试站，正式站保持 v960。** 测试站登录后可见 9 张社媒模板卡，真实首图提速幅度仍待同条件复测。用户已确认 v964 搜索展开恢复。测试与正式共用素材库，账号权限库分开。
 
 | 项目 | 当前值 | 依据 |
 |---|---|---|
 | 正式站 | `https://gccdesign.app`（Cloudflare Pages 项目 `visual-factory`） | 实测 |
 | 正式站当前部署 | [gccdesign.app](https://gccdesign.app/) · **v960** · `20261019-upload-response-v960`，业务提交 `9769985`，发布提交 `b16e184`，[Actions 39266718667](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/39266718667) 于 10 月 19 日成功 | 12 月 26 日核对首页与主脚本，Cloudflare 部署 UUID 未回读 |
-| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v965 的改动 | 线上 `index.html`、`app.js` 的 SHA-256 均匹配 `b16e184:dist/` 对应文件 |
-| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/#library) · **v965** · `20261202-library-firstpaint-v965`，[Actions 46881274615](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/46881274615) 于 12 月 2 日成功 | 12 月 26 日核对，线上首页与主脚本 SHA-256 均匹配本地 `d5d47f2` 和 `dist/`。未逐项核对云函数及子工具 |
+| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v966 的改动 | 线上 `index.html`、`app.js` 的 SHA-256 均匹配 `b16e184:dist/` 对应文件。测试站发布后又核对过正式站主脚本 |
+| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-library-speed-v966#library) · **v966** · `20261226-library-speed-v966` · `aeb5bf8` · [Actions 51914562546](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51914562546) 于 2026-12-26 15:19（北京时间）成功 | 线上首页与主脚本 SHA-256 均匹配本地源码和 `dist/`。部署作业 ID 为 `160507331812`，未取得 Cloudflare 部署 UUID。未逐项核对云函数及子工具 |
 | 健康检查 | `https://gccdesign.app/api/health` → `ready/aiReady/openaiReady/lk888Ready/volcImageReady/volcOutpaintReady` 全 `true`。**实测延迟 1.7–2.9 秒**（Pages Function 冷启动 + 上游调用是这个项目的基线，"点一下要等几秒"多半来在这） | 实测 2026-10-14 |
 | 代码仓库 | `https://github.com/h18333531920-cmyk/visual-factory`（**public**） | 实测 |
 | git `main` | 本地和远端均为 `3a8ad0f`（v481，2026-08-27），不能用作开发或发布基线 | 本地 Git + `git ls-remote origin`，2026-12-26 |
-| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务基线 **v965**（`d5d47f2`，已推送）。本轮只更新本文，未跟踪的 `tmp/`、`scripts/__pycache__/` 保留 | 2026-12-26，分支名中的 v871 是历史名称 |
-| 自动化测试 | v965 的 `node --check app.js`、`node --test --test-reporter=dot tests/` 通过 **858/858**。加载耗时需另做浏览器实测 | 2026-12-26 本地复核 |
+| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务基线 **v966**（`aeb5bf8`，已推送）。前版 `d5d47f2`。未跟踪的 `tmp/`、`scripts/__pycache__/` 保留 | 2026-12-26，分支名中的 v871 是历史名称 |
+| 自动化测试 | v966 的 `node --check app.js`、`node --test tests/`（**877/877**）、`npm run build:pages` 均通过 | 2026-12-26 本地复核 |
 | 后台识别 worker | **腾讯云已装好并跑通**：`/opt/case-tags/`（脚本 + `_ai.js` + `.local/recognize.env` 0600），主机已装 Node 20.20.2 与 ffmpeg 6.1.1，cron 每 5 分钟一批。⚠️ **worker 上仍是 v924 版脚本**（v926 又改过它、加了 `manual_effect_tags` 保护，需用户重传，见 §11 v926 条）；库里已经存在人工动效标签，旧 worker 再处理对应物料时有覆盖风险 | 实测 2026-10-16（只读检查服务器脚本） |
 | 逐图 AI 标签覆盖 | **已铺满全库**：`vf_preview_ai_tags` **1942 行 / 97 个有物料的案例项目**，**全部 `status='success'`（失败 0）**；`effect_tags` 非空 83 行，`manual_tags` 非空 3 行，`manual_effect_tags` 非空 1 行，`excluded_tags` 非空 0 行。页面计数显示 98，是因为另有一条无物料的空重复记录 `SMB King Kong Promotion Header Image`（id `2ad35832-e6b5-48b7-af56-d3ed26ec5468`）；它不是识别漏项 | 实测 2026-10-16（分页查库） |
 | 数据库 | Supabase 项目 `juuqvjmhzdgfggzrivbb`；测试站与正式站**共用同一个库和 `vf-library` 存储桶** | 实测（查库）+ 代码可查 |
@@ -417,16 +417,14 @@ git status --short && git log --oneline -3 && git rev-parse --abbrev-ref HEAD
 
 ## 11. 待办与未决事项
 
-### 2026-12-26 接手任务 · 素材库首屏等待过久
+### 2026-12-26 · v966 素材库加载优化已发测试站，首图耗时待复测
 
-**可选分工**　由一个 AI 在本地改代码、自测、提交并发测试站。交给验收方时只需给出基线与新提交号、测试链接、改前改后同条件计时、测试摘要和未验证项。验收方从 `git diff d5d47f2..<新提交>` 看改动，复测加载和搜索，发现问题交回实现方。两边避免同时修改同一工作区，不必转交整段对话、原始日志或密钥。
-
-- **复现位置**　登录[测试站](https://asset-gallery-test.visual-factory.pages.dev/#library)，选择「模板库 → 模版 → 社媒物料」。用户截图显示全部 327、案例库 98、图库 124、模板库 105，分类数已出现，网格仍显示「正在读取分类和素材…」。用户随后确认最终加载出来。当前没有证据表明账号切换或数据丢失。记录浏览器和账号权限，内置侧栏与外部 Chrome 是独立会话。
-- **实测范围**　12 月 26 日本机单次请求测试站首页约 1.3 秒、主脚本约 2.9 秒、健康检查约 1.1 秒。侧栏自动化读取超时，没取得这次实际页面的请求瀑布和首图耗时。上述数字不能相加当作首屏，也不能据此判定网速或某个接口是唯一原因。12 月 2 日的 8.7 秒是 **v964** 的一次刷新记录，v965 尚无同条件对比。
-- **已做过的优化**　v965（`d5d47f2`）让活动补缺、配置、收藏、源记录和逐图标签并行，源 ID 按批并行读取预览，中文首屏无需等待在线词表。相关测试见 `tests/library-firstpaint-v965.test.mjs`、`tests/preview-pagination-v866.test.mjs`。
-- **从代码定位**　以下行号按 v965 的 `app.js`。先看 `loadLibraryData`（6750）。首轮会等 `loadAllPreviewAiTags`（4826）分页读全库标签，随后更新分类计数，再等 `loadLibraryPreviews`（7234）和 `loadLibraryBookmarkGroups`（7310）都结束才画网格。截图符合后半段等待的表现，仍需计时确认。接着看 `renderLibraryGrid`（8300）、`signVisibleLibraryUrls`（7514）及 `public/account-access.js` 的 `wrappedFetch` → `functions/api/account-data.js`。签名和图片下载发生在出卡阶段，需单独测量。
-- **可能的额外流量**　`scheduleStaticToolPrewarm`（16998）可提前启动 DIY 编辑器，`handleFetchTemplates`（21063）会加载模板和预览。卡片尺寸读取 `hydrateLibraryTemplateDimension`（10772）会调用完整快照读取。库内有约 32 MB 的模板，未实测本次是否下载。可评估复用 `loadTemplateMetadataHeader`（21294）的 16 KB 范围读取。识别状态轮询 `refreshRecognizeProgress` 也会每 20 秒重读标签。
-- **建议下一步**　同一账号、同一分类分别测冷启动与刷新，记录登录完成、分类出现、首卡、首图和可搜索时间。先让当前分类可用，避免模板库等待无关案例数据。再评估按需预热、减少重复请求、慢请求超时重试。保留预览分页拉全、账号隔离和编组逻辑。标签未齐时搜索应在数据就绪后补全，不能把半份结果当最终结果。用「C端 → 开机海报 → 开斋节」回归，12 月 2 日样本为 3 项目、40 张原物料、23 张结果卡，数据变化后按实际内容核对。
+- **分工与范围**　CatPaw Desk 的 DeepSeek 实现前端和测试，Codex 独立复测、退回修正、审核后提交并发测试站。没有改动正式站、数据库结构或线上素材。只读验收使用侧栏已登录会话，外部浏览器缓存与登录状态不同。
+- **加载流程**　`app.js` 中从 `loadLibraryData`、`libraryFirstPaintScope` 进入。模板库和图库先取本库的预览，「全部」先取模板和图库，模板与全部视图仍等书签编组。其余预览与逐图标签交给 `startLibraryBackgroundHydration`，到齐后按当前筛选和搜索重算。后台失败会在 1.2 秒和 3 秒后重试，仍失败可手动重试。加载过程中换账号、追加、删除和重试的保护见 `tests/library-speed-v966.test.mjs`。保留 `tests/preview-pagination-v866.test.mjs`、`tests/case-project-fixed-search-v964.test.mjs` 和 `tests/library-firstpaint-v965.test.mjs` 的回归覆盖。
+- **模板与网络**　`hydrateLibraryTemplateDimension` 同时最多处理 4 张，优先复用缓存，按需通过 `loadTemplateMetadataHeader` 只读前 16 KiB。尺寸在文件末尾或头读取失败时可能显示占位，不能用缩略图尺寸替代。书签仍需读完整快照。DIY 预热最多让路约 12 秒。识别空闲时减少标签全表轮询。
+- **侧栏实测**　「模板库 → 模版 → 社媒物料」在 v965 计时三次，从新标签页导航到首批卡片约 8.45 / 7.33 / 7.24 秒，到首张卡片图就绪约 11.70 / 10.78 / 11.07 秒。v966 同会话看见全部 327、案例 98、图库 124、模板 105、社媒 19，合组后网格 9 卡，9 张图片都加载成功。新版测量期间连已静止页面的一次读取也会等约 30 秒，不能将其当作加载时间，暂无可靠线上提速百分比。
+- **独立模拟**　用 Node VM 执行两个版本的加载、网格及签名逻辑，使用合成的 327 个源、2,189 条预览、1,960 条标签，案例预览每页延迟 400 ms、标签每页 550 ms。一次对照中首批卡片生成约 1.95 → 0.14 秒，首批签名返回约 2.02 → 0.22 秒。17 张模板卡和一个书签场景下完整快照调用 18 → 1，另有 17 次头读取。它不计登录、真实下载与浏览器绘制。模拟开斋节 3 个项目 40 张开屏，英阿语合并后两版均为 23 卡。模拟断网恢复、首屏新增项目、重试期间追加及账号切换均通过。
+- **下一步**　在登录后的同一环境分开测首次进入与刷新，分别记录分类、首卡、首图、可完整搜索的时间。若仍慢，按顺序检查登录和源清单、`loadLibraryBookmarkGroups`、`signVisibleLibraryUrls`、`public/account-access.js` 的 `wrappedFetch` 与 `functions/api/account-data.js`、实际图片下载。留意浏览器读数本身的延迟。不要从模拟值推断真实用户等待时间。
 - **其他未闭环事项**　v961–v963 在测试站改过图库上传。单图接口成功和错误提示修复均有证据，四张披萨大图在真实浏览器的最终批量验收未记录。10 月 16 日生图回传和标签 worker 的记录本轮未复核。没有新证据时不要标成已修复或仍故障。
 - **发布注意**　`.github/workflows/deploy-test.yml` 当前仅监听 `tmp-deploy-v871`，推送会发测试站预构建的 `dist/`。Git 跟踪 `functions/api/tag-translate.js`，未跟踪 `dist/functions/api/tag-translate.js`，不能仅据后者判断端点缺失。§8.6 与 AGENTS 对 DNS 脚本的说明有冲突，先核实实际连通性。严禁将测试工作流改指生产。正式发布须遵守 §8.0，本轮没有授权。
 
