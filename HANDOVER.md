@@ -11,21 +11,21 @@
 
 ## 0. 现状速览（一页读懂，每次发布后更新）
 
-**新接手先读 `AGENTS.md` 和本节，再看 §11 开头的加载排查。** 文件地图见 §3，素材与搜索见 §7.1，部署与已知坑见 §8、§10。§11 后面的历次交接和 §14 的旧测试数字都是带日期的记录。版本以线上实际脚本和 Git 为准。
+**新接手先读 `AGENTS.md` 和本节，再看 §11 开头的当前验收记录。** 文件地图见 §3，素材与搜索见 §7.1，部署与已知坑见 §8、§10。§11 后面的历次交接和 §14 的旧测试数字都是带日期的记录。版本以线上实际脚本和 Git 为准。
 
-**v971 已发测试站。** 首次打开素材库时，服务器可在列表响应内附带首屏预览信息及临时地址。正式站仍为 v960。两站共用素材库，账号权限库分开。§7.8 解释搜索和标签关联，§11 记录本轮验证与限制。
+**v973 已发测试站。** 管理员在数据看板可切换年度业务统计和日常记录。正式站仍为 v960。两站共用素材库，账号权限库分开。§7.8 解释搜索和标签关联，§11 记录本轮验证与限制。
 
 | 项目 | 当前值 | 依据 |
 |---|---|---|
 | 正式站 | `https://gccdesign.app`（Cloudflare Pages 项目 `visual-factory`） | 实测 |
 | 正式站当前部署 | [gccdesign.app](https://gccdesign.app/) · **v960** · `20261019-upload-response-v960`，业务提交 `9769985`，发布提交 `b16e184`，[Actions 39266718667](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/39266718667) 于 10 月 19 日成功 | 12 月 26 日核对首页与主脚本，Cloudflare 部署 UUID 未回读 |
-| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v971 的改动 | 测试站发布后重新核对过正式站脚本 |
-| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-library-cold-v971#library) · **v971** · `20261226-library-cold-v971` · `4bcdac2` · [Actions 51936085786](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51936085786) | 部署作业 `160575826352` 于 2026-12-26 18:41:27（北京时间）成功。Cloudflare UUID 未取回。首页、样式、主程序和账号脚本均匹配构建产物 |
+| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v973 的改动 | 测试站发布后重新核对过正式站脚本 |
+| 测试站 | [打开数据看板](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-analytics-audit-v973&report=2026#analytics) · **v973** · `20261226-analytics-audit-v973` · `86ee661` · [Actions 51948232960](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51948232960) | 部署作业 `160613980512` 于北京时间 2026-12-26 20:33:14 成功。未取 Cloudflare 部署 UUID。|
 | 健康检查 | `https://gccdesign.app/api/health` → `ready/aiReady/openaiReady/lk888Ready/volcImageReady/volcOutpaintReady` 全 `true`。**实测延迟 1.7–2.9 秒**（Pages Function 冷启动 + 上游调用是这个项目的基线，"点一下要等几秒"多半来在这） | 实测 2026-10-14 |
 | 代码仓库 | `https://github.com/h18333531920-cmyk/visual-factory`（**public**） | 实测 |
 | git `main` | 本地和远端均为 `3a8ad0f`（v481，2026-08-27），不能用作开发或发布基线 | 本地 Git + `git ls-remote origin`，2026-12-26 |
-| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v971**（`4bcdac2`，已推送），前版 `e88ef74` | 2026-12-26，分支名中的 v871 是历史名称 |
-| 自动化测试 | v971 本地测试 **978/978** 通过，源文件和产物语法检查、`npm run build:pages` 通过 | 2026-12-26 独立复核 |
+| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v973**（`86ee661`，已推送），前版 `af7e507` | 2026-12-26，分支名中的 v871 是历史名称 |
+| 自动化测试 | v973 本地测试 **983/983** 通过，源文件和产物语法检查、`npm run build:pages` 通过 | 2026-12-26 独立复核 |
 | 后台识别 worker | **腾讯云已装好并跑通**：`/opt/case-tags/`（脚本 + `_ai.js` + `.local/recognize.env` 0600），主机已装 Node 20.20.2 与 ffmpeg 6.1.1，cron 每 5 分钟一批。⚠️ **worker 上仍是 v924 版脚本**（v926 又改过它、加了 `manual_effect_tags` 保护，需用户重传，见 §11 v926 条）；库里已经存在人工动效标签，旧 worker 再处理对应物料时有覆盖风险 | 实测 2026-10-16（只读检查服务器脚本） |
 | 逐图 AI 标签覆盖 | **已铺满全库**：`vf_preview_ai_tags` **1942 行 / 97 个有物料的案例项目**，**全部 `status='success'`（失败 0）**；`effect_tags` 非空 83 行，`manual_tags` 非空 3 行，`manual_effect_tags` 非空 1 行，`excluded_tags` 非空 0 行。页面计数显示 98，是因为另有一条无物料的空重复记录 `SMB King Kong Promotion Header Image`（id `2ad35832-e6b5-48b7-af56-d3ed26ec5468`）；它不是识别漏项 | 实测 2026-10-16（分页查库） |
 | 数据库 | Supabase 项目 `juuqvjmhzdgfggzrivbb`；测试站与正式站**共用同一个库和 `vf-library` 存储桶** | 实测（查库）+ 代码可查 |
@@ -234,7 +234,7 @@
 - **生图预设/配色快照是按登录账号私有的**（存 `vf_source_files` 中带 `PALETTE_CONFIG_TAG` 的行 + Storage JSON，读逻辑 `app.js:18251 VF_LOAD_COLOR_PALETTES`）。**换账号或新账号就会退回内置默认预设** —— 这是设计，不是 bug（2026-09-21 已在 `MAINTENANCE.md` 记录过同一现象）。
 
 ### 7.6 数据分析看板（`analytics`，仅管理员）
-操作事件统计、热门素材预览、环图、生图统计（Lite/Pro 次数与积分）。数据源 `vf_asset_events`（含 `event_type='imagegen'`）。
+操作事件统计、热门素材预览、环图、生图统计（Lite/Pro 次数与积分）。日常统计读 `vf_asset_events`（含 `event_type='imagegen'`），登录和上传计入普通记录，生图单列。年报读 `/api/analytics-report`。服务器验证维护权限、私有文件摘要和分项合计后才返回汇总。年报截止时间固定，新增事件只影响日常统计。
 
 ### 7.7 标签链路的「五处联动清单」——改标签相关功能时的自检表
 > 用户 2026-10-13 的原话：「这个功能需要关联上传、词表、搜索等等功能串，这里改了那里又漏了，我们没法面面俱到」。
@@ -441,6 +441,14 @@ git status --short && git log --oneline -3 && git rev-parse --abbrev-ref HEAD
 ---
 
 ## 11. 待办与未决事项
+
+### 2026-12-26 · v973 年度看板与事件核查
+
+- **测试站**　v972 `af7e507`（[Actions 51946750700](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51946750700)，作业 160609344694，北京时间 20:20:10）首次上年报，在线读取返回 503。已在 workerd 复现请求重定向配置不兼容，v973 修正，部署见 §0。正式站代码仍为 v960。
+- **验收**　DeepSeek 完成重定向兼容改动和回归用例，Codex 复核。workerd 通过原始快照、无权限、摘要不符与跳转测试。线上开发者会话请求 200，匿名请求 401，完整汇总与本地核查一致。
+- **共用数据**　按用户授权，备份五张统计相关表后，基于预览、上传账号、存储对象及收藏记录，仅追加了有依据的入库和收藏事件，逐行比对未更改原记录。时间按预览登记或收藏创建时间，补录带 `meta.recovered_from` 和 `meta.recovery_batch`。本地核查及可撤销清单在 `.local/analytics-backups/`，保密，不入仓。未增加推测的生图、模板保存或导出记录。
+- **范围**　按北京时间汇总账号编号对应的共享账号组，核心操作只计有成功收据的生图、DIY 素材调用和下载记录。排除开发者和明确的兼容测试。抠图来自独立成功收据。按预览计案例份数，按有物料的项目计项目数。私有年报保存去标识后的分日汇总，不能据此推断人数、实际采用量或纯正式站数据。日常视图可通过 `?report=live#analytics` 打开。
+
 
 ### 2026-12-26 · v971 首次访问、封面与图库详情（仅测试站）
 
