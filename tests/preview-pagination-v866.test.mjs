@@ -10,7 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(join(here, '..', 'app.js'), 'utf8');
 
 test('loadLibraryPreviews 必须按页拉全（.range 翻页循环 + 页满续拉）', () => {
-  const start = appSource.indexOf('async function loadLibraryPreviews()');
+  const start = appSource.indexOf('async function loadLibraryPreviews(');
   assert.ok(start >= 0, '函数必须存在');
   const end = appSource.indexOf('async function loadLibraryBookmarkGroups()', start);
   const body = appSource.slice(start, end);
@@ -32,15 +32,30 @@ test('loadLibraryFavorites 同样分页（收藏数过千不丢）', () => {
 // ── 行为测试：假 supabase 分页吐数据，验证 2500 张一张不丢 ──
 
 function loadLoadLibraryPreviews() {
-  const start = appSource.indexOf('async function loadLibraryPreviews()');
+  const start = appSource.indexOf('async function loadLibraryPreviews(');
   const end = appSource.indexOf('async function loadLibraryBookmarkGroups()', start);
   const block = appSource.slice(start, end);
   return new Function(
     'state', 'chunkArray', 'SUPABASE_IN_BATCH_SIZE', 'LIBRARY_PREVIEW_PAGE_SIZE',
     'previewAwareQuery', 'previewSelectFields', 'translateCaseSchemaError',
-    'visibleLibraryTags', 'IMAGE_EXTENSIONS', 'fileExt',
+    'visibleLibraryTags', 'IMAGE_EXTENSIONS', 'fileExt', 'sortLibraryPreviewsBySourceOrder',
     block + '\nreturn loadLibraryPreviews;'
   );
+}
+
+// v935 的真实排序口径（项目顺序 → sort_order → created_at 倒序）；不就地改入参
+function sortPreviewsBySourceOrderFor(state) {
+  return function(rows) {
+    const list = Array.isArray(rows) ? rows.slice() : [];
+    const sourceOrder = new Map(state.librarySources.map((source, index) => [source.id, index]));
+    return list.sort((a, b) => {
+      const sourceDiff = (sourceOrder.get(a.source_file_id) ?? 999999) - (sourceOrder.get(b.source_file_id) ?? 999999);
+      if (sourceDiff) return sourceDiff;
+      const sortDiff = (a.sort_order || 0) - (b.sort_order || 0);
+      if (sortDiff) return sortDiff;
+      return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+    });
+  };
 }
 
 test('行为：2500 张物料跨 3 页全部拉到，一张不丢', async () => {
@@ -84,7 +99,8 @@ test('行为：2500 张物料跨 3 页全部拉到，一张不丢', async () => 
     (e) => e,
     () => [],
     [],
-    () => ''
+    () => '',
+    sortPreviewsBySourceOrderFor(state)
   );
   await load();
   assert.equal(state.libraryPreviews.length, TOTAL, '2500 张要全部拉到（截断版只会拿到 1000）');
@@ -121,7 +137,7 @@ test('行为：不足一页时只拉一次就停（不空转）', async () => {
   const load = loadLoadLibraryPreviews()(
     state, (items) => [items], 200, 1000,
     async (runQuery) => runQuery(false, false),
-    () => 'id', (e) => e, () => [], [], () => ''
+    () => 'id', (e) => e, () => [], [], () => '', sortPreviewsBySourceOrderFor(state)
   );
   await load();
   assert.equal(state.libraryPreviews.length, 13);
@@ -154,7 +170,8 @@ test('行为：不同 source 批次并行启动，页内仍稳定翻页', async 
   };
   const load = loadLoadLibraryPreviews()(
     state, (items, size) => Array.from({length: Math.ceil(items.length / size)}, (_, i) => items.slice(i * size, (i + 1) * size)),
-    200, 1000, async runQuery => runQuery(false), () => 'id,source_file_id', e => e, () => [], [], () => ''
+    200, 1000, async runQuery => runQuery(false), () => 'id,source_file_id', e => e, () => [], [], () => '',
+    sortPreviewsBySourceOrderFor(state)
   );
   const loading = load();
   await Promise.race([bothStarted, new Promise(resolve => setTimeout(resolve, 1000))]);

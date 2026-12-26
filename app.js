@@ -978,7 +978,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261202-library-firstpaint-v965';
+const TOOL_UI_VERSION = '20261226-library-speed-v966';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -1276,6 +1276,12 @@ let chartLibraryPromise = null;
     librarySelectedPreviewId: '',
     libraryDataLoaded: false,
     libraryDataPromise: null,
+    // v966：后台补齐（其余物料预览 / 逐图标签 / 书签快照）在途时为 Promise，完成后置 null
+    libraryHydrationPromise: null,
+    // v966：后台补齐失败的环节（previews / aiTags / bookmarks），空数组表示补齐完整；非空时可点重试
+    libraryHydrationFailed: [],
+    // v966：本轮补齐的计划（代次 / 用户 / 首屏 sourceIds / 首屏已读的环节），供重试复用
+    libraryHydrationPlan: null,
     libraryRecoveryLabel: '',
     libraryVisibleLimit: LIBRARY_RENDER_STEP,
     libraryMultiSelect: false,
@@ -1306,6 +1312,20 @@ let chartLibraryPromise = null;
       selectedQuantities: []
     }
   };
+
+  // v966：素材库整库加载的代次 —— 整库重读 / 账号切换都会 +1，在途的旧异步结果一律作废，
+  // 不能把上一轮（或上一账号）的慢请求结果盖到刚切过来的数据或刚上传的素材上。
+  let libraryLoadGeneration = 0;
+  let libraryHydrationTimer = 0;
+  const LIBRARY_HYDRATION_RERENDER_DELAY_MS = 80;
+  // v966：后台补齐失败后的有限重试间隔（共 2 次）；仍失败就留下可重试状态，不让搜索永久漏项
+  const LIBRARY_HYDRATION_RETRY_DELAYS_MS = [1200, 3000];
+  // v966：正在定位刚上传的物料 / 定位高亮还没结束 / 书签弹窗开着时，补齐重绘先让路
+  let libraryHydrationRerenderDeferred = false;
+  let libraryLocationHighlightBusyUntil = 0;
+  // v966：重绘让路的次数上限（避免定位一直等不到卡片时无限往后拖）
+  let libraryHydrationRerenderDeferrals = 0;
+  const LIBRARY_HYDRATION_RERENDER_MAX_DEFERRALS = 20;
 
   const els = {};
   const LIBRARY_PREVIEW_NODE_CACHE_LIMIT = 320;
@@ -1601,6 +1621,9 @@ let chartLibraryPromise = null;
           _templateSourceCache?.cancel();
           templateOpenGeneration++;
           _templateSnapshotCache = {}; _templateSnapshotPromises = {}; _templateSnapshotRecency = []; _templateSnapshotBytes = {}; _templateMetadataCache = {};
+          _templateHeaderCache = {}; _templateHeaderPromises = {};
+          // v966：换账号时作废上一位用户的素材库内存态与在途加载（账号隔离）
+          resetLibraryStateForAccountSwitch();
           window.VFAccountAccess?.clear();
           Object.values(state.toolFrames || {}).forEach(frame => frame.remove());
           state.toolFrames = {}; state.activeFrame = null;
@@ -1869,6 +1892,9 @@ let chartLibraryPromise = null;
     window.VFAccountAccess?.saveToken('');
     // v914：登出后不再有会话，识别进度条的轮询必须停掉
     stopRecognizeProgressPolling();
+    // v966：登出先把素材库内存态与在途加载主动清掉（代次 +1），再置 session = null；
+    // 否则登出前发出的旧请求（sources / 预览 / 签名）迟到后仍会写回并泄漏给下一个账号。
+    resetLibraryStateForAccountSwitch();
     state.session = null;
     state.profile = null;
     state.localPreview = false;
@@ -4072,16 +4098,21 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       //      判断用「词表 ∪ 库内在用标签」，不能只看词表（词表是增量长的，可能还没收录某个标签）
       //   ③ 确定性关联词排前面（它们本来就参与匹配），AI 挑的不重复追加
       const inUse = libraryLabelsInUseSet();
+      // v966：其余分类的物料/逐图标签还没补齐时（后台在跑，或补齐失败待重试），此刻的「库内在用标签」是不全的；
+      // 不能拿半份数据把 AI 关联词滤掉，更不能把这份过滤结果写进缓存（否则会漏词到下次）。
+      const labelsPartial = isLibraryHydrationIncomplete();
       const kept = [];
       const pushKept = function(value) {
         const term = libraryExpansionCanonicalTerm(value);
         if (!term || kept.length >= 10 || kept.indexOf(term) >= 0) return;
-        if (libraryExpansionIsLibraryTerm(term, inUse) === false) return;
+        if (!labelsPartial) {
+          if (libraryExpansionIsLibraryTerm(term, inUse) === false) return;
+        }
         kept.push(term);
       };
       libraryDeterministicRelatedTerms(q).forEach(pushKept);
       terms.concat(fresh).forEach(pushKept);
-      writeLibraryExpansionCache(aiQuery, kept, termsEn);
+      if (!labelsPartial) writeLibraryExpansionCache(aiQuery, kept, termsEn);
       libraryExpansionTerms = kept;
       libraryExpansionPendingQuery = '';
       renderLibraryExpansionChips();
@@ -4825,6 +4856,13 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   // Supabase 单次请求会限制行数，所以每页 1000 行、用 .range() 循环到取不满一页为止。
   async function loadAllPreviewAiTags() {
     if (!state.supabase) return [];
+    // v966：读的过程中如果换了账号 / 整库重读，旧账号的标签行一律丢弃，不能写进新账号的内存态
+    const loadUser = String(state.session?.user?.id || '');
+    const loadGeneration = typeof libraryLoadGeneration !== 'undefined' ? libraryLoadGeneration : 0;
+    const stillCurrent = function() {
+      return loadUser === String(state.session?.user?.id || '')
+        && loadGeneration === (typeof libraryLoadGeneration !== 'undefined' ? libraryLoadGeneration : 0);
+    };
     const rows = [];
     for (let page = 0; page < PREVIEW_AI_TAGS_MAX_PAGES; page += 1) {
       const from = page * PREVIEW_AI_TAGS_PAGE_SIZE;
@@ -4832,6 +4870,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       const result = await readPreviewAiTagsRows(function(select) {
         return state.supabase.from(CASE_PREVIEW_AI_TABLE).select(select).order('preview_id', {ascending: true});
       }, function(query) { return query.range(from, to); });
+      // 这一页回来时账号 / 加载代次已经变了：后面也不读了，已读到的也不写
+      if (!stillCurrent()) return rows;
       result.rows.forEach(function(row) {
         rows.push(row);
         state.previewAiTagsByPreviewId.set(row.preview_id, row);
@@ -5187,6 +5227,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   let recognizeProgressTimer = 0;
   let recognizeProgressRefreshing = false;
+  // v966：空闲时跳过整表重读的轮次计数（只在本函数内用，不靠全局开关影响别处调用）
+  let recognizeProgressIdleSkips = 0;
 
   // 只在素材库页、且确实有登录态时轮询；离开页面 / 登出 / 无会话都要停掉，别留定时器。
   function recognizeProgressCanPoll() {
@@ -5200,6 +5242,16 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     if (recognizeProgressRefreshing) return;
     recognizeProgressRefreshing = true;
     try {
+      // v966：进度条在内存态已经空闲（没有 running、也没有排队）时，不再每 20 秒把整张标签表
+      // （1900+ 行 / 2 页）重读一遍，只重画进度条；每 5 轮才真读一次，发现新任务仍然来得及。
+      // 判断就在本函数里做（不靠全局开关，免得影响别处对 loadAllPreviewAiTags() 的正常调用）。
+      const idleNow = recognizeProgressInfo().kind === 'idle';
+      const idleRound = recognizeProgressIdleSkips;
+      recognizeProgressIdleSkips = idleNow ? idleRound + 1 : 0;
+      if (idleNow && (idleRound % 5) !== 0) {
+        renderRecognizeProgress();
+        return;
+      }
       await loadAllPreviewAiTags();
       renderRecognizeProgress();
     } catch (error) {
@@ -6747,14 +6799,273 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     return previewWriteFlushPromise;
   }
 
+  // ── v966：素材库首屏分两段加载 ─────────────────────────────────────────────
+  // 起因（用户实测）：「模板库 → 模版 → 社媒物料」长时间卡在「正在读取分类和素材…」。
+  // 原来首屏要等全库 2000+ 张物料预览、整张 vf_preview_ai_tags（1900+ 行 / 2 页）和全部书签快照读完。
+  // 现在：① 首屏只等当前分类自己的物料预览（模版/图库很轻）→ 立即画首卡首图；
+  //       ② 其余物料预览、整张逐图标签、书签快照全部放后台并行补齐；
+  //       ③ 补齐后合并重排并重画一次，当前搜索词用完整数据重跑（半份数据不当作最终结果）；
+  //       ④ 整库重读 / 换账号都会推进加载代次，在途的旧结果一律丢弃。
+
+  function librarySessionUserId() {
+    return String((state.session && state.session.user && state.session.user.id) || '');
+  }
+
+  function isLibraryLoadCurrent(generation, loadUser) {
+    return generation === libraryLoadGeneration && loadUser === librarySessionUserId();
+  }
+
+  function isLibraryHydrationPending() {
+    return !!state.libraryHydrationPromise;
+  }
+
+  // v966：补齐还在跑，或补齐失败尚未重试成功 —— 两种都还是半份数据，
+  // 搜索 / AI 关联词缓存都不能当最终结果（半份数据不能写缓存、不能拿去滤掉关联词）。
+  function isLibraryHydrationIncomplete() {
+    return isLibraryHydrationPending()
+      || (Array.isArray(state.libraryHydrationFailed) && state.libraryHydrationFailed.length > 0);
+  }
+
+  function clearLibraryHydrationTimer() {
+    if (libraryHydrationTimer) clearTimeout(libraryHydrationTimer);
+    libraryHydrationTimer = 0;
+  }
+
+  // v966：这批后台补齐全的数据会不会影响当前画面？
+  // 模板视图下补的是案例库/图库的物料预览，画了也不在当前视图里 —— 不为无关内容反复重绘；
+  // 逐图标签只在带搜索词时影响命中；书签快照只影响模板视图与「全部」。
+  // 参数 part：'previews' | 'aiTags' | 'bookmarks'。
+  function libraryHydrationPartAffectsView(part) {
+    const kind = state.libraryFilters.kind || 'all';
+    if (part === 'previews') return kind === 'all';
+    if (part === 'aiTags') return !!String(state.libraryFilters.query || '').trim();
+    if (part === 'bookmarks') return kind === 'all' || kind === 'template';
+    return true;
+  }
+
+  // 补齐数据陆续到达 → 合并成一次重绘。
+  // 重绘要让路的情形：定位刚上传的物料（重画会把卡片换掉，打断滚动/高亮）、书签弹窗开着。
+  function scheduleLibraryHydrationRerender(delayMs) {
+    if (libraryHydrationTimer) return;
+    const delay = delayMs === undefined ? LIBRARY_HYDRATION_RERENDER_DELAY_MS : Math.max(0, Number(delayMs) || 0);
+    libraryHydrationTimer = setTimeout(function() {
+      libraryHydrationTimer = 0;
+      if (!state.libraryDataLoaded) return;
+      if (state.route !== 'library' && state.route !== 'home') return;
+      if ((state.libraryScrollToSource || libraryLocationHighlightBusyUntil > Date.now())
+        && libraryHydrationRerenderDeferrals < LIBRARY_HYDRATION_RERENDER_MAX_DEFERRALS) {
+        libraryHydrationRerenderDeferrals += 1;
+        scheduleLibraryHydrationRerender(300);
+        return;
+      }
+      const modal = document.getElementById('library-bookmark-modal');
+      if (modal && !modal.hidden) {
+        // 弹窗关掉时会补画（closeLibraryBookmarkPopup）
+        libraryHydrationRerenderDeferred = true;
+        return;
+      }
+      libraryHydrationRerenderDeferred = false;
+      libraryHydrationRerenderDeferrals = 0;
+      refreshLibraryLoadedUi();
+    }, delay);
+  }
+
+  // 首屏读取范围：模版/图库/案例库只读当前分类自己的源；kind=all 时先读模版+图库（轻），
+  // 案例物料放后台。模版视图依赖书签关系（书签成员不能先闪成普通卡），书签快照很小，跟随首屏并行读。
+  function libraryFirstPaintScope() {
+    const kind = state.libraryFilters.kind || 'all';
+    const sources = visibleLibrarySourcesForSession();
+    const picked = [];
+    sources.forEach(function(source) {
+      const sourceKind = libraryKindOfSource(source);
+      if (kind === 'all') {
+        if (sourceKind === 'template' || sourceKind === 'gallery') picked.push(String(source.id));
+      } else if (sourceKind === kind) {
+        picked.push(String(source.id));
+      }
+    });
+    const sourceIds = picked.length ? picked : sources.map(function(source) { return String(source.id); });
+    return {
+      sourceIds: sourceIds,
+      awaitBookmarks: kind === 'all' || kind === 'template'
+    };
+  }
+
+  // v966：后台补齐环节的有限重试（默认 2 次）；账号/加载代次变了就不再重试、也不再算失败。
+  function backgroundHydrationWithRetry(part, job, current) {
+    let attempt = 0;
+    const attemptOnce = function() {
+      if (current && !current()) return Promise.resolve();
+      return Promise.resolve().then(job).catch(function(error) {
+        if (current && !current()) return;
+        if (attempt >= LIBRARY_HYDRATION_RETRY_DELAYS_MS.length) throw error;
+        const delay = LIBRARY_HYDRATION_RETRY_DELAYS_MS[attempt];
+        attempt += 1;
+        console.warn('[library] hydration retry:', part, (error && error.message) || error);
+        return new Promise(function(resolve) { setTimeout(resolve, delay); }).then(attemptOnce);
+      });
+    };
+    return attemptOnce();
+  }
+
+  // onlyParts：只补指定环节（用户点「重试」时只重跑上次失败的那几项）
+  // sourceScope：首批发出前拍下的原始 [{ id, source }] 引用快照。后台补齐与重试只处理
+  // 「当初没取、且到现在引用没变」的项目：首批/补齐期间本地新上传或更新过的项目保留本地行，
+  // 不能因为服务端还没回它的预览就被旧响应盖掉。
+  function startLibraryBackgroundHydration(generation, loadUser, firstIds, alreadyLoaded, onlyParts, sourceScope) {
+    const loaded = alreadyLoaded || {};
+    const only = Array.isArray(onlyParts) ? new Set(onlyParts) : null;
+    const wants = function(part) { return !only || only.has(part); };
+    const firstSet = new Set((firstIds || []).map(String));
+    // 本次尝试要拉的项目：每次尝试都重新拿 sourceScope 与当前引用比对，
+    // 跳过期间更新/删除的项目（保留本地行），其余项目照常补拉。
+    const collectPreviewIds = function() {
+      if (!Array.isArray(sourceScope)) {
+        return state.librarySources
+          .map(function(source) { return String(source.id); })
+          .filter(function(id) { return !firstSet.has(id); });
+      }
+      const liveSourceById = new Map();
+      state.librarySources.forEach(function(source) { liveSourceById.set(String(source.id), source); });
+      const seen = new Set();
+      const ids = [];
+      sourceScope.forEach(function(entry) {
+        if (!entry) return;
+        const id = String(entry.id);
+        if (seen.has(id) || firstSet.has(id)) return;
+        seen.add(id);
+        // 引用变了（期间更新/上传过）或已删：不列入本次重拉，保留本地行
+        if (liveSourceById.get(id) !== entry.source) return;
+        ids.push(id);
+      });
+      return ids;
+    };
+    const current = function() { return isLibraryLoadCurrent(generation, loadUser); };
+    const failedParts = [];
+    const succeededParts = [];
+    // 单个环节落定：失败不打断其他环节；只有会影响当前画面的环节才安排重绘（模板视图不为案例库物料反复重画）
+    const runPart = function(part, job) {
+      if (!current()) return Promise.resolve();
+      return backgroundHydrationWithRetry(part, job, current).then(function() {
+        if (!current()) return;
+        succeededParts.push(part);
+        if (libraryHydrationPartAffectsView(part)) scheduleLibraryHydrationRerender();
+      }, function(error) {
+        if (!current()) return;
+        failedParts.push(part);
+        console.warn('[library] background hydration failed:', part, (error && error.message) || error);
+      });
+    };
+    const run = (async function() {
+      const tasks = [];
+      if (wants('previews') && collectPreviewIds().length) {
+        tasks.push(runPart('previews', function() {
+          // 每次尝试（含自动重试）都用同一份快照重新过滤：不把期间更新过的项目拉进来覆盖本地行
+          const sourceIds = collectPreviewIds();
+          if (!sourceIds.length) return Promise.resolve();
+          return loadLibraryPreviews({ sourceIds: sourceIds, reset: false, isCurrent: current });
+        }));
+      }
+      if (!loaded.aiTags && wants('aiTags')) {
+        tasks.push(runPart('aiTags', function() { return loadAllPreviewAiTags(); }));
+      }
+      if (!loaded.bookmarks && wants('bookmarks')) {
+        tasks.push(runPart('bookmarks', function() { return loadLibraryBookmarkGroups(); }));
+      }
+      await Promise.all(tasks);
+    })();
+    const settled = run.catch(function(error) {
+      console.warn('[library] background hydration failed:', (error && error.message) || error);
+    }).then(function() {
+      if (state.libraryHydrationPromise === settled) state.libraryHydrationPromise = null;
+      if (!current()) return;
+      // 逐个环节落定后才算「完」：还有失败的就记下来，界面给可重试状态，不让搜索永久漏项。
+      // 重试时成功的环节要从失败清单里去掉，只留下这次仍然失败的项。
+      const previous = only ? (Array.isArray(state.libraryHydrationFailed) ? state.libraryHydrationFailed : []) : [];
+      const succeeded = new Set(succeededParts);
+      state.libraryHydrationFailed = previous
+        .filter(function(part) { return !succeeded.has(part); })
+        .concat(failedParts)
+        .filter(function(part, index, list) {
+          return list.indexOf(part) === index;
+        });
+      state.libraryHydrationPlan = {
+        generation: generation,
+        loadUser: loadUser,
+        firstIds: (firstIds || []).map(String),
+        sourceScope: Array.isArray(sourceScope) ? sourceScope.slice() : null,
+        loaded: { bookmarks: !!loaded.bookmarks, aiTags: !!loaded.aiTags }
+      };
+      scheduleLibraryHydrationRerender(0);
+      // 无论补齐成功与否都不再阻塞 DIY 预热（失败时不能把 DIY 永久拖住）
+      scheduleStaticToolPrewarm();
+    });
+    state.libraryHydrationPromise = settled;
+    return settled;
+  }
+
+  // v966：补齐失败后用户点「重试」——只重跑失败的那几项，不清已有数据
+  function retryLibraryHydration() {
+    if (state.libraryHydrationPromise) return;
+    const plan = state.libraryHydrationPlan;
+    if (!plan || !isLibraryLoadCurrent(plan.generation, plan.loadUser)) return;
+    const failed = Array.isArray(state.libraryHydrationFailed) ? state.libraryHydrationFailed.slice() : [];
+    if (!failed.length) return;
+    startLibraryBackgroundHydration(plan.generation, plan.loadUser, plan.firstIds, plan.loaded, failed, plan.sourceScope);
+  }
+
+  // 换账号时把上一位用户的素材库内存态整体作废（在途加载靠代次与用户校验作废）
+  function resetLibraryStateForAccountSwitch() {
+    libraryLoadGeneration += 1;
+    clearLibraryHydrationTimer();
+    libraryHydrationRerenderDeferred = false;
+    libraryHydrationRerenderDeferrals = 0;
+    state.libraryHydrationPromise = null;
+    state.libraryHydrationFailed = [];
+    state.libraryHydrationPlan = null;
+    state.libraryDataLoaded = false;
+    state.libraryDataPromise = null;
+    state.librarySources = [];
+    state.libraryPreviews = [];
+    state.libraryItems = [];
+    state.previewAiTagsByPreviewId.clear();
+    state.libraryPreviewUrls = {};
+    state.libraryPreviewUrlSignedAt = {};
+    state.libraryBookmarkMemberIds = new Set();
+    state.libraryBookmarkGroups = [];
+    state.libraryFavorites = new Set();
+    state.librarySelectedPreviewId = '';
+    state.librarySelectedIds = new Set();
+    state.libraryMultiSelect = false;
+    // v966：在途的签名 Promise 与未启动的模板尺寸任务都属于上一位用户，不能带到新账号
+    libraryPreviewSigningPromises.clear();
+    cancelLibraryTemplateDimensionQueue();
+    libraryPreviewImageNodeCache.clear();
+    libraryUnavailableThumbnailPaths.clear();
+  }
+
   async function loadLibraryData() {
     const status = document.getElementById('library-status');
     if (!state.localPreview && state.libraryDataLoaded) {
       // 先快速渲染内存数据，后台静默刷新 Supabase
       refreshLibraryLoadedUi();
+      // v966：后台补齐还在路上时先不重读整库，等补齐落定后由它负责重画
+      if (state.libraryHydrationPromise) {
+        void state.libraryHydrationPromise.then(function() {
+          if (state.libraryDataLoaded) scheduleLibraryHydrationRerender();
+        });
+        return;
+      }
       // 后台从 Supabase 拉最新数据合并（处理其他设备/用户的变更）
+      // v966：定时器落下来时先确认没换账号/没重读，否则不把刚就绪的数据标回「未加载」
+      const refreshGeneration = libraryLoadGeneration;
+      const refreshUser = librarySessionUserId();
       setTimeout(async function() {
-        try { state.libraryDataLoaded = false; await loadLibraryData(); } catch(e) {}
+        try {
+          if (refreshGeneration !== libraryLoadGeneration || refreshUser !== librarySessionUserId()) return;
+          if (!state.libraryDataLoaded) return;
+          state.libraryDataLoaded = false; await loadLibraryData();
+        } catch(e) {}
       }, 2000);
       return;
     }
@@ -6763,6 +7074,9 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       refreshLibraryLoadedUi();
       return;
     }
+    let request = null;
+    // v966：这轮加载是否已经作废（换账号/重读）——旧异常也不能写进新账号的界面
+    let staleGuard = null;
     try {
       if (state.localPreview || !state.supabase) {
         if (isLibraryCountPending()) setLibraryLoadingState(true, state.lang === 'zh' ? '正在读取旧平台恢复素材…' : 'Loading recovered platform assets…');
@@ -6771,38 +7085,63 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         return;
       }
       if (isLibraryCountPending()) setLibraryLoadingState(true, state.lang === 'zh' ? '正在读取分类和素材…' : 'Loading options and assets…');
+      // v966：这一轮整库加载的代次；后面每个 await 回来都要核对，旧结果不能盖到新数据/新账号上
+      const generation = ++libraryLoadGeneration;
+      const loadUser = librarySessionUserId();
+      const current = function() { return isLibraryLoadCurrent(generation, loadUser); };
+      staleGuard = current;
+      // 新一轮整库加载：上轮遗留的「补齐失败」与计划作废
+      state.libraryHydrationFailed = [];
+      state.libraryHydrationPlan = null;
       // 先把上一次「改了但请求没落地」的补上，再拉素材：这样刷新后看到的就是最新值
       await flushPendingPreviewWrites();
       state.libraryDataPromise = (async () => {
         // 活动选项补缺与清单读取并行。多数时候无需补缺；真发生新增/迁移时再重读
         // 一次选项，保证本轮上传/筛选拿到最新 ID。
         const ensureActivities = ensureCaseActivityOptions();
-        // 分类、收藏、素材源与逐图标签彼此独立：让两页标签读取与源文件并行，
-        // 避免等源文件结束后才开始逐页读整张标签表。
+        // 分类、收藏、素材源与物料清单彼此独立，并行取；逐图标签与其余分类的物料预览
+        // 不再卡首屏（见下方后台补齐）。
         const results = await Promise.all([
           ensureActivities,
           loadLibraryOptions(),
           loadLibraryFavorites(),
           loadLibrarySources(),
-          loadAllPreviewAiTags(),
           // 物料清单是识别的唯一依据：进库时拉一次，团队改了清单立刻反映到标签行与识别
           refreshMaterialCatalogForCases()
         ]);
+        if (!current()) return 'stale';
         if (results[0]) await loadLibraryOptions();
-        // source 到达后立即更新主分类及全部标签数字；预览图和书签封面
-        // 可以继续在后台读取，不能让计数一直停留在初始的 0。
+        if (!current()) return 'stale';
+        // source 到达后立即更新主分类及全部标签数字，不能让计数停在 0。
         refreshLibraryFilterCounts();
-        await Promise.all([
-          loadLibraryPreviews(),
-          loadLibraryBookmarkGroups()
-        ]);
+        // v966 首屏：只等当前分类自己的物料预览，画完首卡首图就算加载完成；
+        // 其余分类的物料预览在后台补齐。
+        const firstPaint = libraryFirstPaintScope();
+        // v966：首批发出前把原始 source 范围和对象引用定住，后台补齐 / 重试都以它为准，
+        // 首批期间本地新上传或更新过的项目不会被后台旧响应覆盖。
+        const sourceScope = state.librarySources.map(function(source) {
+          return { id: String(source.id), source: source };
+        });
+        const firstTasks = [loadLibraryPreviews({ sourceIds: firstPaint.sourceIds, reset: true, isCurrent: current })];
+        if (firstPaint.awaitBookmarks) {
+          firstTasks.push(loadLibraryBookmarkGroups().catch(function() { return false; }));
+        }
+        await Promise.all(firstTasks);
+        if (!current()) return 'stale';
         state.libraryDataLoaded = true;
+        startLibraryBackgroundHydration(generation, loadUser, firstPaint.sourceIds, {
+          bookmarks: !!firstPaint.awaitBookmarks
+        }, undefined, sourceScope);
+        return 'ok';
       })();
-      await state.libraryDataPromise;
+      request = state.libraryDataPromise;
+      const outcome = await request;
+      if (outcome !== 'ok') return;
       // 中文界面可先用词表快照画素材，线上词表后台刷新后再重画；
       // 英文界面仍等译名，避免标签先中文后英文闪变。
       if (state.lang === 'en') {
         try { await ensureTagTranslations(); } catch (_tagTranslateError) {}
+        if (!current()) return;
       } else {
         hydrateTagVocabularySnapshot();
         void ensureTagTranslations().then(function() {
@@ -6811,6 +7150,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       }
       refreshLibraryLoadedUi();
     } catch (error) {
+      if (staleGuard && !staleGuard()) return;
       if (!status) return;
       status.classList.remove('is-loading');
       status.innerHTML = `
@@ -6820,11 +7160,17 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       `;
       document.getElementById('library-grid').innerHTML = '';
     } finally {
-      state.libraryDataPromise = null;
+      if (state.libraryDataPromise === request) state.libraryDataPromise = null;
     }
   }
 
   async function reloadLibraryData() {
+    // v966：整库重读 = 新一代加载；上一轮的后台补齐与待重绘定时器都作废
+    clearLibraryHydrationTimer();
+    state.libraryHydrationPromise = null;
+    state.libraryHydrationFailed = [];
+    state.libraryHydrationPlan = null;
+    libraryHydrationRerenderDeferred = false;
     state.libraryDataLoaded = false;
     state.libraryDataPromise = null;
     state.libraryPreviewUrls = {};
@@ -6832,6 +7178,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     state.previewAiTagsByPreviewId.clear();
     notePreviewAiTagsChanged();
     previewAiTagsTableReady = null;
+    _templateHeaderCache = {};
+    _templateHeaderPromises = {};
     libraryPreviewImageNodeCache.clear();
     libraryUnavailableThumbnailPaths.clear();
     state.libraryVisibleLimit = LIBRARY_RENDER_STEP;
@@ -7178,17 +7526,31 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     return true;
   }
 
+  // v966：每个加载函数自己也在写入前校对账号 + 加载代次 —— 换账号/重读之后迟到的响应不能把
+  // 上一位用户的数据（例如 327 条旧 sources）重新写回刚清空的内存态。
+  function libraryLoadWriteGuard() {
+    const user = String(state.session?.user?.id || '');
+    const generation = typeof libraryLoadGeneration !== 'undefined' ? libraryLoadGeneration : 0;
+    return function() {
+      return user === String(state.session?.user?.id || '')
+        && generation === (typeof libraryLoadGeneration !== 'undefined' ? libraryLoadGeneration : 0);
+    };
+  }
+
   async function loadLibraryOptions() {
+    const stillCurrent = libraryLoadWriteGuard();
     const { data, error } = await state.supabase
       .from('vf_library_options')
       .select('id,option_type,name_en,name_zh,sort_order')
       .eq('active', true)
       .order('sort_order', { ascending: true });
     if (error) throw error;
+    if (!stillCurrent()) return;
     state.libraryOptions = data || [];
   }
 
   async function loadLibraryFavorites() {
+    const stillCurrent = libraryLoadWriteGuard();
     const favs = [];
     let favFrom = 0;
     for (;;) {
@@ -7200,14 +7562,17 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         .range(favFrom, favFrom + LIBRARY_PREVIEW_PAGE_SIZE - 1);
       if (error) throw error;
       const rows = data || [];
+      if (!stillCurrent()) return;
       favs.push(...rows);
       if (rows.length < LIBRARY_PREVIEW_PAGE_SIZE) break;
       favFrom += LIBRARY_PREVIEW_PAGE_SIZE;
     }
+    if (!stillCurrent()) return;
     state.libraryFavorites = new Set(favs.map(item => item.preview_id));
   }
 
   async function loadLibrarySources() {
+    const stillCurrent = libraryLoadWriteGuard();
     const sources = [];
     for (let from = 0; from < LIBRARY_SOURCE_MAX_ROWS; from += LIBRARY_SOURCE_PAGE_SIZE) {
       const buildQuery = full => {
@@ -7225,19 +7590,41 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       const { data, error } = await caseAwareQuery(buildQuery);
       if (error) throw translateCaseSchemaError(error);
       const batch = data || [];
+      if (!stillCurrent()) return;
       sources.push(...batch);
       if (batch.length < LIBRARY_SOURCE_PAGE_SIZE) break;
     }
+    if (!stillCurrent()) return;
     state.librarySources = sources;
   }
 
-  async function loadLibraryPreviews() {
+  // v966：options 不传 = 全库全量读取（旧行为）。
+  //   { sourceIds, reset }：只读指定 source 的物料预览；reset=true 时覆盖 state.libraryPreviews，
+  //   否则把结果合并回现有列表（按 id 去重 + 同一份 sortLibraryPreviewsBySourceOrder 重排），
+  //   供首屏先读当前分类、再在后台把其余分类补齐。
+  //   { isCurrent }：写入前再确认一次这轮加载仍然有效（账号/代次没变），旧结果不覆盖新数据。
+  async function loadLibraryPreviews(options) {
+    const opts = options || {};
+    const scopedIds = Array.isArray(opts.sourceIds) ? opts.sourceIds.map(String) : null;
+    const replace = opts.reset === true || scopedIds === null;
+    const current = typeof opts.isCurrent === 'function' ? opts.isCurrent : null;
     if (state.librarySources.length === 0) {
       state.libraryPreviews = [];
       state.libraryItems = [];
       return;
     }
-    const ids = state.librarySources.map(item => item.id);
+    const scopedSet = scopedIds === null ? null : new Set(scopedIds);
+    const scopedSources = scopedSet ? state.librarySources.filter(item => scopedSet.has(String(item.id))) : state.librarySources;
+    // v966：记下发请求时每个 source 的对象引用 —— 回来后如果某个项目的 source 已被换掉（刚上传/局部
+    // 合并更新过）或已删除，这个项目的旧响应不能覆盖本地刚加进去的物料，也不能因此整批作废、漏掉其他项目。
+    const requestSourceRefs = new Map();
+    scopedSources.forEach(function(source) { requestSourceRefs.set(String(source.id), source); });
+    if (!scopedSources.length) {
+      if (current && !current()) return;
+      if (replace) { state.libraryPreviews = []; state.libraryItems = []; }
+      return;
+    }
+    const ids = scopedSources.map(item => item.id);
     const previews = [];
     const batches = await Promise.all(chunkArray(ids, SUPABASE_IN_BATCH_SIZE).map(async function(idBatch) {
       const batchPreviews = [];
@@ -7264,7 +7651,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     // 字体本身没有位图预览时，也要在素材库中生成一个虚拟卡片预览。
     // 这样旧字体资产和新上传字体都能以字体卡片的方式出现。
     const previewedSourceIds = new Set(previews.map(item => item.source_file_id));
-    state.librarySources.forEach(function(source) {
+    scopedSources.forEach(function(source) {
       const tags = visibleLibraryTags(source);
       if (tags.includes('组件') && tags.includes('字体') && !previewedSourceIds.has(source.id)) {
         previews.push({
@@ -7289,7 +7676,48 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         });
       }
     });
-    state.libraryPreviews = sortLibraryPreviewsBySourceOrder(previews);
+    if (current && !current()) return;
+    const liveSourceById = new Map();
+    state.librarySources.forEach(function(source) { liveSourceById.set(String(source.id), source); });
+    const changedSourceIds = new Set();
+    requestSourceRefs.forEach(function(source, id) {
+      if (liveSourceById.get(id) !== source) changedSourceIds.add(id);
+    });
+    // 请求发出后才新增的项目（首屏加载途中刚上传的 source）：它不在请求时的引用表里、响应里也没有它的行，
+    // 整批覆盖时同样保留本地已有的物料，不能被旧响应冲掉。
+    liveSourceById.forEach(function(_source, id) {
+      if (!requestSourceRefs.has(id)) changedSourceIds.add(id);
+    });
+    const incoming = changedSourceIds.size
+      ? previews.filter(function(item) { return !changedSourceIds.has(String(item.source_file_id)); })
+      : previews;
+    const incomingIds = new Set(incoming.map(function(item) { return item.id; }));
+    if (replace) {
+      if (!changedSourceIds.size) {
+        state.libraryPreviews = sortLibraryPreviewsBySourceOrder(previews);
+        return;
+      }
+      // 整批覆盖当前范围；但范围里读取期间被本地改过的项目保留本地行（刚上传的物料不能丢）
+      const keptLocal = state.libraryPreviews.filter(function(item) {
+        const sid = String(item.source_file_id);
+        if (!changedSourceIds.has(sid) || incomingIds.has(item.id)) return false;
+        return liveSourceById.has(sid);
+      });
+      state.libraryPreviews = sortLibraryPreviewsBySourceOrder(keptLocal.concat(incoming));
+      return;
+    }
+    // 合并式补齐：本次范围之外的旧行原样保留；本次范围内的旧行换成刚读到的权威结果；
+    // 已经不在 state.librarySources 里的项目（加载期间被删）不再写回；
+    // 读取期间本地改过的项目（source 引用变了）保留本地行，不用旧响应覆盖。
+    const kept = state.libraryPreviews.filter(function(item) {
+      const sid = String(item.source_file_id);
+      if (incomingIds.has(item.id)) return false;
+      if (!liveSourceById.has(sid)) return false;
+      if (changedSourceIds.has(sid)) return true;
+      if (scopedSet && scopedSet.has(sid)) return false;
+      return true;
+    });
+    state.libraryPreviews = sortLibraryPreviewsBySourceOrder(kept.concat(incoming));
   }
 
   // v935：物料行的排序口径（先按所属项目在 state.librarySources 里的顺序，再 sort_order，最后 created_at 倒序）。
@@ -7308,6 +7736,9 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   }
 
   async function loadLibraryBookmarkGroups() {
+    // v966：读书签快照期间如果账号/加载代次变了，旧结果不写回
+    const startUser = String(state.session?.user?.id || '');
+    const startGeneration = typeof libraryLoadGeneration !== 'undefined' ? libraryLoadGeneration : 0;
     const memberIds = new Set();
     const groups = [];
     const bookmarkSources = state.librarySources.filter(function(source) {
@@ -7337,6 +7768,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
         groups.push(group);
       });
     }
+    if (startUser !== String(state.session?.user?.id || '')) return;
+    if (startGeneration !== (typeof libraryLoadGeneration !== 'undefined' ? libraryLoadGeneration : 0)) return;
     state.libraryBookmarkMemberIds = memberIds;
     state.libraryBookmarkGroups = groups;
   }
@@ -7446,6 +7879,9 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   async function signLibraryPreviewUrls(paths) {
     const refreshBefore = Date.now() - 50 * 60 * 1000;
+    // v966：签名结果写回前要比对用户 —— 换账号/登出已清空内存态后，迟到的旧签名一个 URL 也不能写回
+    const signUser = String(state.session?.user?.id || '');
+    const stillSameUser = function() { return signUser === String(state.session?.user?.id || ''); };
     const requestedPaths = Array.from(new Set((paths || state.libraryPreviews.map(item => item.preview_path)).filter(Boolean)));
     const waits = new Set();
     const targetPaths = [];
@@ -7459,6 +7895,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       const signingPromise = (async function() {
         const { data, error } = await state.supabase.storage.from(LIBRARY_BUCKET).createSignedUrls(pathBatch, 60 * 60);
         if (error) throw error;
+        if (!stillSameUser()) return;
         const signedAt = Date.now();
         (data || []).forEach(function(item) {
           if (item.path && item.signedUrl) {
@@ -7513,9 +7950,13 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
 
   async function signVisibleLibraryUrls(items) {
     if (state.localPreview || !state.supabase) return;
+    // v966：签名回来后如果已经换了账号，不再去改（新账号的）卡片图片
+    const visibleUser = String(state.session?.user?.id || '');
     var paths = [];
+    // v966：先用一次 Map 把 source 索引好，避免每张卡片都线性 find 一遍 librarySources
+    const sourceById = librarySourceIndexById();
     items.forEach(function(item) {
-      var src = (state.librarySources || []).find(function(s) { return s.id === item.preview.source_file_id; });
+      var src = sourceById.get(String(item.preview.source_file_id));
       var bookmarkCoverPath = src && isBookmarkSource(src) ? libraryBookmarkCoverPreviewPath(src.id) : '';
       var p = bookmarkCoverPath || item.preview.preview_path;
       if (p) paths.push(p);
@@ -7534,6 +7975,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       }
     }
     // 不管有没有新签名，都更新 DOM 里的图片 src，防止并发清缓存导致图片空白
+    if (visibleUser !== String(state.session?.user?.id || '')) return;
     updateLibraryCardImages(items);
     // 签名刚下来的无声循环视频在这一轮补上地址
     scheduleAutoplayVideoSweep();
@@ -7553,16 +7995,24 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     libraryThumbWaitTimers.set(img, timer);
   }
 
+  // v966：一次 O(M) 建索引，供签名 / 回填卡片图时 O(1) 取 source
+  function librarySourceIndexById() {
+    const map = new Map();
+    (state.librarySources || []).forEach(function(s) { if (s && s.id !== undefined && s.id !== null) map.set(String(s.id), s); });
+    return map;
+  }
+
   function updateLibraryCardImages(items) {
     var grid = document.getElementById('library-grid');
     if (!grid) return;
     var thumbCount = 0;
+    const sourceById = librarySourceIndexById();
     items.forEach(function(item) {
       var card = grid.querySelector('.library-card[data-preview-id="' + item.preview.id + '"]');
       if (!card) return;
       var img = card.querySelector('.library-thumb img');
       if (!img) return;
-      var src = (state.librarySources || []).find(function(s) { return s.id === item.preview.source_file_id; });
+      var src = sourceById.get(String(item.preview.source_file_id));
       var bookmarkCoverPath = src && isBookmarkSource(src) ? libraryBookmarkCoverPreviewPath(src.id) : '';
       var displayPreviewPath = bookmarkCoverPath || item.preview.preview_path || '';
       var fullUrl = state.libraryPreviewUrls[displayPreviewPath] || '';
@@ -7623,7 +8073,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     // 同步更新 state.libraryItems 里的 url，供详情弹窗等使用
     if (state.libraryItems) {
       state.libraryItems.forEach(function(libItem) {
-        var s = (state.librarySources || []).find(function(s) { return s.id === libItem.preview.source_file_id; });
+        var s = sourceById.get(String(libItem.preview.source_file_id));
         var bp = s && isBookmarkSource(s) ? libraryBookmarkCoverPreviewPath(s.id) : '';
         var pp = bp || libItem.preview.preview_path || '';
         libItem.url = state.libraryPreviewUrls[pp] || libItem.url;
@@ -8445,14 +8895,47 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
           ? (libraryQueryUsedSoft ? '软匹配' : libraryQueryUsedExpansion ? '关联命中' : '命中')
           : (libraryQueryUsedSoft ? 'Broad' : libraryQueryUsedExpansion ? 'Related' : 'Matches')}</small><strong>${state.libraryItems.length}</strong><small>“${escapeHtml(state.libraryFilters.query)}”</small></span>`
       : '';
+    // v966：首屏先画当前分类，其余物料预览 / 逐图标签还在后台补齐 —— 明确告知「结果还会自动补全」，
+    // 不把这一瞬的半份数据（包括 0 条）当成最终结果；补齐失败时给「重试」，不把漏项藏在背后。
+    const hydrationPending = isLibraryHydrationPending();
+    const hydrationFailed = Array.isArray(state.libraryHydrationFailed) && state.libraryHydrationFailed.length > 0;
+    const hydrationRetryButton = `<button type="button" data-library-hydration-retry style="margin-left:8px;padding:2px 10px;border-radius:999px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;font-size:11.5px">${state.lang === 'zh' ? '重试' : 'Retry'}</button>`;
+    const hydrationBadge = hydrationPending
+      ? `<span class="library-stat" data-library-hydrating><small>${state.lang === 'zh' ? '其余素材与逐图标签仍在后台补齐，结果会自动补全' : 'Remaining assets and tags are still loading — results will fill in'}</small></span>`
+      : (hydrationFailed
+        ? `<span class="library-stat" data-library-hydration-failed><small>${state.lang === 'zh' ? '其余素材还没补齐，搜索可能漏项' : 'Remaining assets failed to load — search may be incomplete'}</small>${hydrationRetryButton}</span>`
+        : '');
     // v835：扩展词不再拼进状态条，改为渲染在搜索框左侧 chips（下方 chipsHost）
-    status.innerHTML = `${sourceBadge}${queryBadge}`;
+    status.innerHTML = `${sourceBadge}${queryBadge}${hydrationBadge}`;
+    if (status.querySelector) {
+      const retryBtn = status.querySelector('[data-library-hydration-retry]');
+      if (retryBtn) retryBtn.onclick = function(event) { if (event && event.preventDefault) event.preventDefault(); retryLibraryHydration(); };
+    }
     // v835：AI 相关词渲染在搜索框左侧；v837 抽成独立函数（含「AI 联想中…」加载态）
     renderLibraryExpansionChips();
     grid.classList.toggle('library-grid-cases', caseBoard);
     if (visibleItems.length === 0) {
       state.librarySelectedPreviewId = '';
-      // v954：零命中时把"这次到底拿什么词去搜的"写出来 —— 这一栏就是为了下次不用再猜：
+      // v966：数据还在后台补齐（或补齐失败待重试）时出现的 0 条不是最终结果，不能写「还没有符合条件的素材」把人劝走；
+      // 补齐完成后会自动重画，并把当前搜索词用完整数据重跑一遍。
+      if (isLibraryHydrationIncomplete()) {
+        grid.innerHTML = `<div class="empty-card">
+          <strong>${hydrationFailed
+            ? (state.lang === 'zh' ? '其余素材还没补齐' : 'The rest of the library failed to load')
+            : (state.lang === 'zh' ? '其余素材与逐图标签仍在读取…' : 'Still loading the rest of the library…')}</strong>
+          <span>${hydrationFailed
+            ? (state.lang === 'zh' ? '搜索可能漏项，点重试只会重跑失败的那几项。' : 'Search may be incomplete — retrying only reloads the parts that failed.')
+            : (state.lang === 'zh' ? '当前先显示已就绪的分类；补齐后这里会自动补全，搜索也会用完整数据重跑。' : 'Showing the categories that are ready; the rest will fill in automatically, including search results.')}</span>
+          ${hydrationFailed ? hydrationRetryButton : ''}
+        </div>`;
+        if (grid.querySelector) {
+          const retryBtn = grid.querySelector('[data-library-hydration-retry]');
+          if (retryBtn) retryBtn.onclick = function(event) { if (event && event.preventDefault) event.preventDefault(); retryLibraryHydration(); };
+        }
+        renderLibraryInspector();
+        return;
+      }
+      // v954：零命中时把“这次到底拿什么词去搜的”写出来 —— 这一栏就是为了下次不用再猜：
       // 是原词没进库、还是关联词没回来（AI 没答/被过滤）、还是筛选条件挡掉了。用户报"搜什么都搜不到"时看这一行就够。
       const zeroDebug = (function () {
         const q = String(state.libraryFilters.query || '').trim();
@@ -10769,25 +11252,84 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     return { ratio: `${width / divisor}:${height / divisor}`, pixels: `${width} × ${height} px` };
   }
 
-  async function hydrateLibraryTemplateDimension(item) {
-    if (!item?.source || libraryKindOfSource(item.source) !== 'template' || visibleLibraryTags(item.source).includes('组件')) return;
+  // v966：卡片尺寸只读模板文件头（前 16KB），不再为了一张卡的尺寸去下载整份模板 JSON（大的 30MB+）。
+  // 并发上限 4；同一模板只读一次（_templateDimensionLoading / _templateDimensionFailed 防重）；
+  // 失败/头里没有尺寸时保留「—」占位，不回退缩略图尺寸、也不反复重试。
+  const LIBRARY_TEMPLATE_DIMENSION_CONCURRENCY = 4;
+  const libraryTemplateDimensionQueue = [];
+  let libraryTemplateDimensionActive = 0;
+  // v966：换账号时 +1；旧账号的队列未启动任务直接取消，已启动的任务回来也不写尺寸/DOM
+  let libraryTemplateDimensionEpoch = 0;
+
+  function cancelLibraryTemplateDimensionQueue() {
+    libraryTemplateDimensionEpoch += 1;
+    const pending = libraryTemplateDimensionQueue.splice(0, libraryTemplateDimensionQueue.length);
+    pending.forEach(function(job) { job.resolve(); });
+  }
+
+  function hydrateLibraryTemplateDimension(item) {
+    if (!item?.source || libraryKindOfSource(item.source) !== 'template' || visibleLibraryTags(item.source).includes('组件')) return Promise.resolve();
     const source = item.source;
-    if (libraryTemplateDimensionInfo(item) || source._templateDimensionLoading) return;
+    if (libraryTemplateDimensionInfo(item) || source._templateDimensionLoading || source._templateDimensionFailed) return Promise.resolve();
     source._templateDimensionLoading = true;
+    const epoch = libraryTemplateDimensionEpoch;
+    return new Promise(function(resolve) {
+      libraryTemplateDimensionQueue.push({ item: item, epoch: epoch, resolve: resolve });
+      pumpLibraryTemplateDimensionQueue();
+    });
+  }
+
+  function pumpLibraryTemplateDimensionQueue() {
+    while (libraryTemplateDimensionActive < LIBRARY_TEMPLATE_DIMENSION_CONCURRENCY && libraryTemplateDimensionQueue.length) {
+      const job = libraryTemplateDimensionQueue.shift();
+      if (job.epoch !== libraryTemplateDimensionEpoch) {
+        // 上一位用户的待读任务：直接丢弃，不发请求
+        job.resolve();
+        continue;
+      }
+      libraryTemplateDimensionActive += 1;
+      void runLibraryTemplateDimensionHydration(job.item, job.epoch).then(function() {
+        job.resolve();
+      }, function() {
+        job.resolve();
+      }).then(function() {
+        libraryTemplateDimensionActive -= 1;
+        pumpLibraryTemplateDimensionQueue();
+      });
+    }
+  }
+
+  async function runLibraryTemplateDimensionHydration(item, epoch) {
+    const source = item && item.source;
+    if (!source) return;
+    const stillCurrent = function() {
+      return epoch === undefined || epoch === libraryTemplateDimensionEpoch;
+    };
     try {
-      const snapshot = await loadLibraryTemplateSnapshot(item);
-      const snapshotSize = templateSnapshotCanvasSize(snapshot);
-      const width = snapshotSize.width;
-      const height = snapshotSize.height;
-      if (width < 1 || height < 1) return;
+      if (!source.source_path || !/\.json(\?|$)/i.test(String(source.source_path))) {
+        source._templateDimensionFailed = true;
+        return;
+      }
+      const header = await loadTemplateHeaderFields(source);
+      if (!stillCurrent()) return;
+      const headerSize = templateSnapshotCanvasSize(header);
+      const width = headerSize.width;
+      const height = headerSize.height;
+      if (width < 1 || height < 1) {
+        source._templateDimensionFailed = true;
+        return;
+      }
       source.canvasW = width;
       source.canvasH = height;
       const info = libraryTemplateDimensionInfo(item);
+      if (!info) return;
       document.querySelectorAll('[data-template-size-source="' + CSS.escape(String(source.id)) + '"]').forEach(function(overlay) {
         overlay.innerHTML = '<span class="library-template-size-ratio">' + escapeHtml(info.ratio) + '</span><span class="library-template-size-pixels">' + escapeHtml(info.pixels) + '</span>';
       });
     } catch (_error) {
-      // 不得回退到缩略图尺寸，避免把 400px 缩略图误标成模板尺寸。
+      if (!stillCurrent()) return;
+      // 不得回退到缩略图尺寸，避免把 400px 缩略图误标成模板尺寸；也不为一个尺寸去下整份快照。
+      source._templateDimensionFailed = true;
     } finally {
       source._templateDimensionLoading = false;
     }
@@ -11507,6 +12049,11 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     if (modal) modal.hidden = true;
     hideLibraryBookmarkMemberMenu();
     syncPageScrollLock();
+    // v966：弹窗开着期间让路的后台补齐重绘，关窗后补画一次
+    if (libraryHydrationRerenderDeferred) {
+      libraryHydrationRerenderDeferred = false;
+      scheduleLibraryHydrationRerender(0);
+    }
   }
 
   function libraryTemplateBookmarkCandidates(existingGroup) {
@@ -16219,6 +16766,9 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   var _templateSnapshotDownloads = {};
   var _templateSnapshotRecency = [];
   var _templateSnapshotBytes = {};
+  // v966：模板文件头（只读前 16KB 的顶层字段）缓存：卡片尺寸不再为了一张卡去下整份模板 JSON
+  var _templateHeaderCache = {};
+  var _templateHeaderPromises = {};
   function rememberTemplateSnapshot(path, snapshot, size) {
     _templateSnapshotCache[path] = snapshot;
     _templateSnapshotBytes[path] = Number(size) || JSON.stringify(snapshot).length;
@@ -16265,6 +16815,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     }
     _templateSnapshotRecency = _templateSnapshotRecency.filter(function(key) { return !!_templateSnapshotCache[key]; });
     _templateMetadataCache = {};
+    _templateHeaderCache = {};
+    _templateHeaderPromises = {};
   }
   async function loadLibraryTemplateSnapshot(item) {
     const source = item.source, cache = getTemplateSourceCache(), key = cache.key(source);
@@ -16289,6 +16841,29 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     _templateSnapshotPromises[key] = request;
     try { return await request; }
     finally { if (_templateSnapshotPromises[key] === request) { delete _templateSnapshotPromises[key]; delete _templateSnapshotDownloads[key]; } }
+  }
+
+  // v966：只读模板文件头里的顶层字段（canvasW/canvasH/ratio 等，最多 16KB），供卡片尺寸使用。
+  // 捷径：已有完整元数据/内存快照 → 直接用；磁盘缓存已有整份 → 只切前 16KB；同一模板的并发请求合并成一个；
+  // 换账号后不采用旧账号的结果。
+  async function loadTemplateHeaderFields(source) {
+    if (!source || !source.source_path) throw new Error(state.lang === 'zh' ? '模板源文件不存在' : 'Template source file does not exist.');
+    const cacheKey = getTemplateSourceCache().key(source);
+    if (_templateMetadataCache[cacheKey]) return _templateMetadataCache[cacheKey];
+    if (_templateSnapshotCache[cacheKey]) return _templateSnapshotCache[cacheKey];
+    if (_templateHeaderCache[cacheKey]) return _templateHeaderCache[cacheKey];
+    if (_templateHeaderPromises[cacheKey]) return _templateHeaderPromises[cacheKey];
+    const scope = templateCacheScope();
+    if (!scope) throw new Error(state.lang === 'zh' ? '请先登录有模板权限的账号' : 'Sign in with an account that has template access.');
+    const request = (async function() {
+      const fields = await loadTemplateMetadataHeader(source);
+      if (scope !== templateCacheScope()) throw Object.assign(new Error(state.lang === 'zh' ? '账号已切换' : 'Account switched'), { name: 'AbortError' });
+      _templateHeaderCache[cacheKey] = fields;
+      return fields;
+    })();
+    _templateHeaderPromises[cacheKey] = request;
+    try { return await request; }
+    finally { if (_templateHeaderPromises[cacheKey] === request) delete _templateHeaderPromises[cacheKey]; }
   }
 
   async function logAssetEvent(eventType, item, extraMeta) {
@@ -16995,12 +17570,41 @@ function libraryTagsForForm(formData, kind) {
     }
   }
 
+  let staticToolPrewarmWaitTimer = 0;
+  const STATIC_PREWARM_LIBRARY_WAIT_MS = 600;
+  const STATIC_PREWARM_LIBRARY_MAX_WAITS = 20;
+  let staticToolPrewarmLibraryWaits = 0;
+
+  // v966：素材库首页还没就绪（或后台补齐还在跑）时先不创建 DIY iframe ——
+  // iframe 一挂上就会拉全部模板预览和模板 JSON，跟素材库首屏抢同一条网络。
+  // 后台补齐完成后会再叫一次 scheduleStaticToolPrewarm；这里再限次数重试兑底。
+  function libraryPrewarmShouldWait() {
+    if (state.route !== 'library' && state.route !== 'home') return false;
+    if (!state.libraryDataLoaded) return true;
+    return !!state.libraryHydrationPromise;
+  }
+
+  function scheduleStaticToolPrewarmRetry() {
+    if (staticToolPrewarmWaitTimer) return;
+    if (staticToolPrewarmLibraryWaits >= STATIC_PREWARM_LIBRARY_MAX_WAITS) return;
+    staticToolPrewarmLibraryWaits += 1;
+    staticToolPrewarmWaitTimer = setTimeout(function() {
+      staticToolPrewarmWaitTimer = 0;
+      scheduleStaticToolPrewarm();
+    }, STATIC_PREWARM_LIBRARY_WAIT_MS);
+  }
+
   function scheduleStaticToolPrewarm() {
     if (window.VFAccountAccess?.enabled && !window.VFAccountAccess.can('static')) return;
     if (state.route === 'static' || state.toolFrames.static) return;
     const prewarm = function() {
       if (window.VFAccountAccess?.enabled && !window.VFAccountAccess.can('static')) return;
       if (els.appShell.hidden || state.route === 'static' || state.toolFrames.static) return;
+      if (libraryPrewarmShouldWait() && staticToolPrewarmLibraryWaits < STATIC_PREWARM_LIBRARY_MAX_WAITS) {
+        scheduleStaticToolPrewarmRetry();
+        return;
+      }
+      staticToolPrewarmLibraryWaits = 0;
       const frame = createToolFrame('static');
       frame.dataset.prewarming = '1';
       ensureToolFrameMount('static').appendChild(frame);
@@ -17387,20 +17991,25 @@ function libraryTagsForForm(formData, kind) {
   async function highlightLibraryLocation(card) {
     if (!card?.isConnected || state.route !== 'library') return;
     ensureAnalyticsInteractionStyles();
+    // v966：定位高亮期间不让后台补齐重绘把卡片换掉（换掉就高亮不到了）
+    libraryLocationHighlightBusyUntil = Date.now() + 4000;
     // Wait briefly for preview dimensions/layout to settle; no rAF dependency.
     let previous = '', stable = 0;
     for (let attempt = 0; attempt < 12 && stable < 3; attempt++) {
-      if (!card.isConnected || state.route !== 'library') return;
+      if (!card.isConnected || state.route !== 'library') { libraryLocationHighlightBusyUntil = 0; return; }
       const rect = card.getBoundingClientRect(), key = Math.round(rect.top) + ':' + Math.round(rect.height);
       stable = key === previous ? stable + 1 : 0; previous = key;
       await new Promise(function(resolve) { setTimeout(resolve, 60); });
     }
-    if (!card.isConnected || state.route !== 'library') return;
+    if (!card.isConnected || state.route !== 'library') { libraryLocationHighlightBusyUntil = 0; return; }
     // Immediate scroll keeps the full highlight visible after long-distance jumps.
     card.scrollIntoView({behavior:'instant', block:'center', inline:'nearest'});
     card.focus({preventScroll:true});
     card.classList.add('library-location-highlight');
-    setTimeout(function() { card.classList.remove('library-location-highlight'); }, 2200);
+    setTimeout(function() {
+      card.classList.remove('library-location-highlight');
+      libraryLocationHighlightBusyUntil = 0;
+    }, 2200);
   }
   async function finishLibrarySourceLocation() {
     const sourceId = state.libraryScrollToSource;
