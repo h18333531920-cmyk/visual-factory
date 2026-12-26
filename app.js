@@ -974,7 +974,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261226-library-faststart-v968';
+const TOOL_UI_VERSION = '20261226-library-startup-v969';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -1454,7 +1454,8 @@ let chartLibraryPromise = null;
       panel.open = true;
       panel.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;max-width:340px;background:rgba(17,24,39,0.92);color:#f9fafb;font:11.5px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;border-radius:8px;padding:6px 10px;box-shadow:0 6px 20px rgba(0,0,0,0.25);';
       const summary = document.createElement('summary');
-      summary.textContent = '性能监测 v967（只读）';
+      const version = typeof TOOL_UI_VERSION === 'string' ? TOOL_UI_VERSION.split('-').pop() : '';
+      summary.textContent = '性能监测 ' + version + '（只读）';
       summary.style.cssText = 'cursor:pointer;font-weight:600;user-select:none;';
       const body = document.createElement('div');
       body.id = 'vf-perf-panel-body';
@@ -7755,7 +7756,8 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
         init.signal = AbortSignal.timeout(LIBRARY_BOOTSTRAP_TIMEOUT_MS);
       }
-      const response = await window.fetch('/api/library-bootstrap', init);
+      const earlyRead = prefetchContext && window.VFAccountAccess.takeInitialLibraryRead?.();
+      const response = earlyRead ? await earlyRead : await window.fetch('/api/library-bootstrap', init);
       if (!response || !response.ok) {
         const status = response ? Number(response.status) || 0 : 0;
         return { ok: false, authFailed: status === 401 || status === 403, status: status };

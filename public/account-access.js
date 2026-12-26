@@ -40,8 +40,26 @@
     if (!token || token.startsWith('vfem.')) return;
     const pending = call('/api/account-access').then(data => ({data}), error => ({error}));
     initialAccess = { token, pending, started: Date.now() };
+    // Only on an explicit library navigation. The endpoint checks access itself.
+    // Do not apply any data here. The restored session and the live account check
+    // must both match the scope returned by the endpoint in app.js.
+    if (location.hash === '#library') {
+      initialAccess.library = nativeFetch('/api/library-bootstrap', {
+        headers: authHeaders(), credentials: 'same-origin', cache: 'no-store',
+        signal: AbortSignal.timeout(8000)
+      }).catch(() => null);
+    }
   }
   try { beginInitialAccess(); } catch (_) { /* 存储不可用时仍按正常流程验证。 */ }
+
+  function takeInitialLibraryRead() {
+    const first = initialAccess;
+    if (!first || !first.library) return null;
+    const read = first.library;
+    first.library = null;
+    if (maintenanceToken || first.token !== getToken() || Date.now() - first.started >= 8000) return null;
+    return read;
+  }
 
   async function readAccess() {
     const first = initialAccess;
@@ -185,6 +203,6 @@
     if(typeof input==='object'&&!(input instanceof URL)&&input instanceof Request)return nativeFetch(new Request(destination,input),{...init,headers});
     return nativeFetch(destination,{...init,headers});
   }
-  window.VFAccountAccess={enabled,getToken,saveToken,authOptions,isolated,refresh,can,firstRoute,lock,promptUnlock,renderPanel,fetch:wrappedFetch,headers:authHeaders,maintenance:maintenanceActive,snapshot:()=>access,configure:value=>{hooks=value;},clear:()=>{access=null;maintenanceToken='';maintenanceUntil=0;closeDialog();}};
+  window.VFAccountAccess={enabled,getToken,saveToken,authOptions,isolated,refresh,takeInitialLibraryRead,can,firstRoute,lock,promptUnlock,renderPanel,fetch:wrappedFetch,headers:authHeaders,maintenance:maintenanceActive,snapshot:()=>access,configure:value=>{hooks=value;},clear:()=>{initialAccess=null;access=null;maintenanceToken='';maintenanceUntil=0;closeDialog();}};
   if(enabled){window.addEventListener('vf:interface-mode-change',()=>{if(!developerView())closeDialog();});window.fetch=wrappedFetch;setInterval(()=>{if(maintenanceToken&&maintenanceUntil<=Date.now())lock().catch(()=>{});},10000);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&access)refresh().catch(()=>{});});}
 })();

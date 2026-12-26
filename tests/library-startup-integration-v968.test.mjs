@@ -95,6 +95,7 @@ test('v968 discards the initial request on a permission revision change', async 
 function accessClient({token = 'one', search = '', hash = '#library', status = 200} = {}) {
   const records = new Map([['vf_access_token',token]]);
   const seen = [];
+  const lists = [];
   const accessStorage = {
     getItem:key=>records.get(key) || null, setItem:(key,value)=>records.set(key,value),
     removeItem:key=>records.delete(key)
@@ -102,6 +103,10 @@ function accessClient({token = 'one', search = '', hash = '#library', status = 2
   const window = {
     addEventListener:noop,
     fetch:async (url,init)=>{
+      if (url === '/api/library-bootstrap') {
+        lists.push(init);
+        return Response.json({version:967}, {status});
+      }
       assert.equal(url, '/api/account-access');
       assert.equal(init.cache,'no-store');
       seen.push(init.headers.Authorization);
@@ -112,8 +117,24 @@ function accessClient({token = 'one', search = '', hash = '#library', status = 2
     window, document:{addEventListener:noop}, setInterval:noop, sessionStorage:storage,
     localStorage:accessStorage, AbortSignal, URLSearchParams, location:{hostname:'asset-gallery-test.visual-factory.pages.dev',hash,search}
   });
-  return {access:window.VFAccountAccess, seen};
+  return {access:window.VFAccountAccess, seen, lists};
 }
+
+test('only explicit library visits can consume an early list read, once and under the same token', async () => {
+  const h=accessClient();
+  assert.equal(h.lists.length,1);
+  assert.equal(h.lists[0].cache,'no-store');
+  assert.equal(h.lists[0].headers.Authorization,'Bearer one');
+  assert.equal((await h.access.takeInitialLibraryRead()).status,200);
+  assert.equal(h.access.takeInitialLibraryRead(),null);
+  assert.equal(h.access.snapshot(),null);
+  const changed=accessClient();
+  changed.access.saveToken('two');
+  assert.equal(changed.access.takeInitialLibraryRead(),null);
+  for(const options of [{token:''},{hash:'#home'},{hash:'#static'},{search:'?vfLegacy=1'},{search:'?vfBaseline=1'}]){
+    assert.equal(accessClient(options).lists.length,0);
+  }
+});
 
 test('initial access waits for session restoration before applying a live result, and is never reused on refresh', async () => {
   const {access,seen} = accessClient();

@@ -13,19 +13,19 @@
 
 **新接手先读 `AGENTS.md` 和本节，再看 §11 开头的加载排查。** 文件地图见 §3，素材与搜索见 §7.1，部署与已知坑见 §8、§10。§11 后面的历次交接和 §14 的旧测试数字都是带日期的记录。版本以线上实际脚本和 Git 为准。
 
-**素材库加载优化 v967 已发测试站并用开发者账号复核，正式站仍为 v960。** 同一浏览器下，新版命中缓存后的首图中位耗时 2.60 秒，旧读取路径为 4.05 秒。首次建立缓存的一次测量为 4.29 秒。见 §11 的复测步骤与口径。测试与正式共用素材库，账号权限库分开。
+**素材库登录和首屏优化 v968 已发测试站，正式站仍为 v960。** 测试与正式共用素材库，账号权限库分开。验收结果见 §11。
 
 | 项目 | 当前值 | 依据 |
 |---|---|---|
 | 正式站 | `https://gccdesign.app`（Cloudflare Pages 项目 `visual-factory`） | 实测 |
 | 正式站当前部署 | [gccdesign.app](https://gccdesign.app/) · **v960** · `20261019-upload-response-v960`，业务提交 `9769985`，发布提交 `b16e184`，[Actions 39266718667](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/39266718667) 于 10 月 19 日成功 | 12 月 26 日核对首页与主脚本，Cloudflare 部署 UUID 未回读 |
-| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v967 的改动 | 发布测试版后再次核对主脚本仍匹配 `b16e184:dist/app.js` |
-| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-library-boost-v967#library) · **v967** · `20261226-library-boost-v967` · `52bcaef` · [Actions 51922681551](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51922681551) 于 2026-12-26 16:36:44（北京时间）完成 | 部署作业 ID `160533425217`，Cloudflare UUID 未取回。首页、主脚本 SHA-256 与本地 `dist/` 匹配，新接口已验收 |
+| 正式站 app.js 内部版本 | `TOOL_UI_VERSION = '20261019-upload-response-v960'`，正式站尚无 v961–v968 的改动 | 发布测试版后再次核对正式站脚本版本 |
+| 测试站 | [打开素材库](https://asset-gallery-test.visual-factory.pages.dev/?cb=20261226-library-faststart-v968#library) · **v968** · `20261226-library-faststart-v968` · `ed68784` · [Actions 51926217744](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51926217744) | 2026-12-26 17:10:08（北京时间）部署作业 `160544702685` 成功，Cloudflare UUID 未取回。首页、样式、主程序和账号脚本匹配本地构建 |
 | 健康检查 | `https://gccdesign.app/api/health` → `ready/aiReady/openaiReady/lk888Ready/volcImageReady/volcOutpaintReady` 全 `true`。**实测延迟 1.7–2.9 秒**（Pages Function 冷启动 + 上游调用是这个项目的基线，"点一下要等几秒"多半来在这） | 实测 2026-10-14 |
 | 代码仓库 | `https://github.com/h18333531920-cmyk/visual-factory`（**public**） | 实测 |
 | git `main` | 本地和远端均为 `3a8ad0f`（v481，2026-08-27），不能用作开发或发布基线 | 本地 Git + `git ls-remote origin`，2026-12-26 |
-| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v967**（`52bcaef`，已推送），前版 `aeb5bf8`。`tmp/`、`scripts/__pycache__/` 保持未跟踪 | 2026-12-26，分支名中的 v871 是历史名称 |
-| 自动化测试 | v967 的 `node --check app.js`、`node --check functions/api/library-bootstrap.js`、`node --test tests/`（**923/923**）、`npm run build:pages` 均通过 | 2026-12-26 独立复核 |
+| 本地工作区 | `/Volumes/WenshuSpace/AI编程开发程序/visual-factory`，`tmp-deploy-v871` 分支，业务版本 **v968**（`ed68784`，已推送），前版 `52bcaef` | 2026-12-26，分支名中的 v871 是历史名称 |
+| 自动化测试 | v968 本地测试 **951/951** 通过，语法校验和 `npm run build:pages` 通过 | 2026-12-26 独立复核 |
 | 后台识别 worker | **腾讯云已装好并跑通**：`/opt/case-tags/`（脚本 + `_ai.js` + `.local/recognize.env` 0600），主机已装 Node 20.20.2 与 ffmpeg 6.1.1，cron 每 5 分钟一批。⚠️ **worker 上仍是 v924 版脚本**（v926 又改过它、加了 `manual_effect_tags` 保护，需用户重传，见 §11 v926 条）；库里已经存在人工动效标签，旧 worker 再处理对应物料时有覆盖风险 | 实测 2026-10-16（只读检查服务器脚本） |
 | 逐图 AI 标签覆盖 | **已铺满全库**：`vf_preview_ai_tags` **1942 行 / 97 个有物料的案例项目**，**全部 `status='success'`（失败 0）**；`effect_tags` 非空 83 行，`manual_tags` 非空 3 行，`manual_effect_tags` 非空 1 行，`excluded_tags` 非空 0 行。页面计数显示 98，是因为另有一条无物料的空重复记录 `SMB King Kong Promotion Header Image`（id `2ad35832-e6b5-48b7-af56-d3ed26ec5468`）；它不是识别漏项 | 实测 2026-10-16（分页查库） |
 | 数据库 | Supabase 项目 `juuqvjmhzdgfggzrivbb`；测试站与正式站**共用同一个库和 `vf-library` 存储桶** | 实测（查库）+ 代码可查 |
@@ -416,6 +416,12 @@ git status --short && git log --oneline -3 && git rev-parse --abbrev-ref HEAD
 ---
 
 ## 11. 待办与未决事项
+
+### 2026-12-26 · v968 登录与首图优化（测试站）
+
+- **发布**　业务提交 `ed68784`，[Actions 51926217744](https://github.com/h18333531920-cmyk/visual-factory/actions/runs/51926217744) 的测试站部署作业 `160544702685` 于 17:10:08（北京时间）成功，951 项测试通过。线上主脚本指纹确认 v968。此版性能面板标题仍写作 v967，以实际脚本为准。
+- **实现**　启动时在线校验账号。按需加载本地 JSZip，移除样式表时间戳二次请求。列表预取和权限请求并行，主聚合接口返回可与在线权限核对的最小身份范围。按屏幕实际位置优先签名首屏图片，详情和上传请求不会中断网格。修复窗口滚动误用内容区高度导致一打开就扩到全库，混合瀑布流分批排版。
+- **侧栏实测**　开发者「全部」视图，命中列表缓存，v967 和 v968 各刷新五次。中位数依次为登录就绪 1.67 → 1.02 秒、出卡 2.80 → 2.05 秒、卡图首次加载 3.03 → 2.05 秒、后台数据就绪 5.51 → 4.21 秒。静止时从 304 卡变为 48 卡，滚动后追加至 96、144。网络和浏览器缓存有波动，不能据此推断其他账号或首次访问。
 
 ### 2026-12-26 · v967 合并读取、缓存与性能监测（只发测试站）
 
