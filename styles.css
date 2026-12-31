@@ -7028,7 +7028,7 @@ body,
   margin-top: -4px;
 }
 
-/* 素材墙：固定 4 列瀑布流。grid 会让每行按最高的卡片对齐，短图下方留白；
+/* 素材墙：默认 4 列瀑布流。grid 会让每行按最高的卡片对齐，短图下方留白；
    多列布局各列独立纵向排列，卡片上下间距一致且允许错行。 */
 .library-grid {
   columns: 4;
@@ -7041,10 +7041,10 @@ body,
   column-gap: inherit;
 }
 
-/* 案例墙：四列分列摆放（不用真网格，也不用 CSS 多列瀑布流）。案例封面高矮参差，
+/* 案例墙：按选定列数分列摆放（不用真网格，也不用 CSS 多列瀑布流）。案例封面高矮参差，
    真网格的行高按最高卡算，短封面下方会留一大块空白；多列瀑布流又按列高平衡分配，
    数量不足一整行时末几张会漂到中间的列上。分列由 JS 按"最矮列优先"落卡
-   （renderCaseBoardColumns）：首行固定左起四张，之后的卡补进最矮的一列，通常是
+   （renderCaseBoardColumns）：首行从左侧开始填充，之后的卡补进最矮的一列，通常是
    短封面下方——既没有成片空白，末行也从左边开始。 */
 .library-grid.library-grid-cases {
   columns: auto;
@@ -13297,6 +13297,15 @@ html body #app-shell.app-shell .sidebar .nav-item::after {
 }
 
 /* 素材库列数。首页仍使用原有断点，案例墙由脚本按卡片高度分列。 */
+/* 限制两层网格的最小轨道。列宽必须服从容器，不能由未加载的图片或长模板标题反向撑开。 */
+#app-shell[data-route="library"] .main-area,
+#app-shell[data-route="library"] .library-board {
+  grid-template-columns: minmax(0, 1fr);
+}
+#app-shell[data-route="library"] .content,
+#app-shell[data-route="library"] #library-grid {
+  min-width: 0;
+}
 #app-shell[data-route="library"] #library-grid:not(.library-grid-cases) {
   column-count: var(--library-columns, 4);
 }

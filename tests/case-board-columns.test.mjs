@@ -146,3 +146,9 @@ test('v974 · 拖动时沿用原节点，保留上传占位和卡片顺序，不
   assert.equal(cols[1].nodes[0],cards[0]);
   assert.deepEqual(new Set(cols.flatMap(c=>c.nodes)),new Set([pending,...cards]));
 });
+
+test('v975 · 图库和模板库分页时两层网格可收缩，图片固有宽度不能撑大画面', () => {
+  assert.match(cssSource, /#app-shell\[data-route="library"\] \.main-area,\s*#app-shell\[data-route="library"\] \.library-board\s*\{\s*grid-template-columns: minmax\(0, 1fr\);/);
+  assert.match(cssSource, /#app-shell\[data-route="library"\] \.content,\s*#app-shell\[data-route="library"\] #library-grid\s*\{\s*min-width: 0;/);
+  assert.match(cssBlock('.library-grid-page'),/column-count: inherit;/);
+});
