@@ -974,7 +974,7 @@ body.is-catalog-dragging * { cursor: grabbing !important; }
 
   const config = window.VF_CONFIG || {};
   const LIBRARY_BUCKET = 'vf-library';
-const TOOL_UI_VERSION = '20261226-analytics-audit-v973';
+const TOOL_UI_VERSION = '20261231-library-columns-v974';
 // i18n：把 Functions 返回的中文错误消息按 UI 语言兜底翻译（英文界面显示英文）
 const SERVER_ERROR_TRANSLATIONS = {
   'AI 扩图未配置：请设置 OPENAI_API_KEY，或设置 VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY。': 'AI outpaint is not configured. Set OPENAI_API_KEY, or VOLC_ACCESS_KEY_ID + VOLC_SECRET_ACCESS_KEY.',
@@ -2956,6 +2956,7 @@ let chartLibraryPromise = null;
               ${canUpload ? `<button class="library-upload-pill" type="button" id="open-upload-modal">＋ ${state.lang === 'zh' ? '上传素材' : 'Upload'}</button>` : ''}
             </div>
             <div class="filter-dropdown-wrap">
+              ${homeMode ? '' : libraryColumnControl()}
               <button class="ghost-btn" type="button" id="library-filter-btn">${state.lang === 'zh' ? '筛选 ▾' : 'Filter ▾'}</button>
               <div id="library-filter-panel" class="filter-dropdown" hidden>
               <div class="filter-section" data-filter-section="country">
@@ -2997,7 +2998,7 @@ let chartLibraryPromise = null;
 
         <section id="library-status" class="library-status${libraryInitialLoadPending ? ' is-loading' : ''}">${libraryInitialLoadPending ? libraryLoadingMarkup(state.lang === 'zh' ? '正在加载素材库…' : 'Loading library…') : ''}</section>
         <section class="library-board" style="margin-left:0!important;margin-inline:0!important;padding-left:0!important;width:100%!important">
-          <section id="library-grid" class="library-grid"></section>
+          <section id="library-grid" class="library-grid" style="--library-columns:${libraryColumnCount}"></section>
           <aside id="library-inspector" class="library-inspector"></aside>
         </section>
 
@@ -3644,8 +3645,10 @@ applyLibraryFilterExpansion();   // v843：重开时为已选筛选值补联想�
     });
     const filterBtn = document.getElementById('library-filter-btn');
     const filterPanel = document.getElementById('library-filter-panel');
+    const columnControl = wireLibraryColumnControl(filterPanel);
     filterBtn?.addEventListener('click', () => {
       if (!filterPanel) return;
+      columnControl?.close();
       filterPanel.hidden = !filterPanel.hidden;
       if (!filterPanel.hidden) populateFilterOptions();
     });
@@ -3657,12 +3660,8 @@ applyLibraryFilterExpansion();   // v843：重开时为已选筛选值补联想�
       state.libraryVisibleLimit = LIBRARY_RENDER_STEP;
       filterLibraryCardsInPlace();
     });
-    document.addEventListener('click', event => {
-      const wrap = document.querySelector('.filter-dropdown-wrap');
-      if (filterPanel && wrap && !wrap.contains(event.target) && !filterPanel.hidden) {
-        filterPanel.hidden = true;
-      }
-    });
+    // 重绘工具栏时复用同一个监听器，避免旧弹层被 document 引用。
+    document.addEventListener('click', closeLibraryDropdownsOutside);
     // 多选操作条按钮
     document.querySelectorAll('#multi-select-bar [data-bar-action]').forEach(function(btn) {
       btn.addEventListener('click', function() {
@@ -10426,6 +10425,93 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
   }
 
   const CASE_BOARD_COLUMNS = 4;
+  const MAX_LIBRARY_COLUMNS = 8;
+  const LIBRARY_COLUMNS_KEY = 'vf_library_columns_v1';
+  let libraryColumnCount = readLibraryColumnCount();
+
+  function readLibraryColumnCount() {
+    try {
+      const n = Number(localStorage.getItem(LIBRARY_COLUMNS_KEY));
+      if (Number.isInteger(n) && n >= CASE_BOARD_COLUMNS && n <= MAX_LIBRARY_COLUMNS) return n;
+    } catch (_) { /* 禁用存储时保持默认列数 */ }
+    return CASE_BOARD_COLUMNS;
+  }
+
+  function libraryColumnLabel(count) {
+    return state.lang === 'zh' ? count + ' 列' : count + ' columns';
+  }
+
+  function libraryColumnControl() {
+    const label = state.lang === 'zh' ? '每行数量' : 'Columns per row';
+    return `<button type="button" id="library-columns-btn" class="ghost-btn" title="${label}"
+        aria-label="${label}" aria-controls="library-columns-panel" aria-expanded="false">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+          <rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M6 2v12m4-12v12"/>
+        </svg>
+      </button>
+      <div id="library-columns-panel" class="filter-dropdown" hidden>
+        <div><label for="library-columns-range">${label}</label><output for="library-columns-range">${libraryColumnLabel(libraryColumnCount)}</output></div>
+        <input id="library-columns-range" type="range" min="${CASE_BOARD_COLUMNS}" max="${MAX_LIBRARY_COLUMNS}" step="1"
+          value="${libraryColumnCount}" aria-valuetext="${libraryColumnLabel(libraryColumnCount)}">
+        <div aria-hidden="true" class="library-column-ticks">${Array.from({ length: MAX_LIBRARY_COLUMNS - CASE_BOARD_COLUMNS + 1 }, (_, n) => '<span>' + (n + CASE_BOARD_COLUMNS) + '</span>').join('')}</div>
+      </div>`;
+  }
+
+  function closeLibraryDropdownsOutside(event) {
+    if (event.target.closest?.('.filter-dropdown-wrap')) return;
+    const filter = document.getElementById('library-filter-panel');
+    const panel = document.getElementById('library-columns-panel');
+    if (filter && !filter.hidden) filter.hidden = true;
+    if (panel && !panel.hidden) {
+      panel.hidden = true;
+      document.getElementById('library-columns-btn')?.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function wireLibraryColumnControl(filterPanel) {
+    const button = document.getElementById('library-columns-btn');
+    const panel = document.getElementById('library-columns-panel');
+    const slider = document.getElementById('library-columns-range');
+    if (!button || !panel || !slider) return;
+    function close() {
+      panel.hidden = true;
+      button.setAttribute('aria-expanded', 'false');
+    }
+    button.addEventListener('click', () => {
+      if (!panel.hidden) return close();
+      if (filterPanel) filterPanel.hidden = true;
+      panel.hidden = false;
+      button.setAttribute('aria-expanded', 'true');
+      panel.style.right = '';
+      const left = panel.getBoundingClientRect().left;
+      if (left < 8) panel.style.right = (left - 8) + 'px';
+      slider.focus({ preventScroll: true });
+    });
+    button.parentElement.addEventListener('keydown', event => {
+      if (!panel.hidden && event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        button.focus({ preventScroll: true });
+      }
+    });
+    slider.addEventListener('input', () => {
+      const count = slider.valueAsNumber;
+      if (!Number.isInteger(count) || count < CASE_BOARD_COLUMNS || count > MAX_LIBRARY_COLUMNS || count === libraryColumnCount) return;
+      libraryColumnCount = count;
+      slider.setAttribute('aria-valuetext', libraryColumnLabel(count));
+      panel.querySelector('output').textContent = libraryColumnLabel(count);
+      const grid = document.getElementById('library-grid');
+      if (!grid) return;
+      grid.style.setProperty('--library-columns', String(count));
+      if (grid.classList.contains('library-grid-cases')) reflowCaseBoard(grid);
+      scheduleLibraryInfiniteScrollCheck();
+    });
+    slider.addEventListener('change', () => {
+      try { localStorage.setItem(LIBRARY_COLUMNS_KEY, String(libraryColumnCount)); } catch (_) {}
+    });
+    return { close };
+  }
 
   // 案例卡的高度（以列宽为单位）：卡片就是封面本身（标题/标签收进 hover 覆盖层），
   // 高度即封面高宽比。只用来比"哪一列最矮"，不需要像素级准确。
@@ -10434,24 +10520,45 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
     return (pw && ph) ? ph / pw : 1.33;
   }
 
-  // 案例墙四列分列：前四张按顺序各占一列（首行从左边开始），之后的卡落进当前最矮的那列——
-  // 通常正是短封面下方，把网格行高造成的大片空白补上；列内顺序即阅读顺序。
-  function renderCaseBoardColumns(items) {
-    const columns = [];
-    const heights = [];
-    for (let c = 0; c < CASE_BOARD_COLUMNS; c += 1) { columns.push([]); heights.push(0); }
+  // 首行从左向右放，之后向最短列补卡。初次渲染和拖动滑块共用同一分配规则。
+  function distributeCaseCards(items, count, heightOf) {
+    const columns = Array.from({ length: count }, () => []);
+    const heights = Array(count).fill(0);
     items.forEach(function(item, index) {
       let target = index;
-      if (index >= CASE_BOARD_COLUMNS) {
+      if (index >= count) {
         target = 0;
-        for (let c = 1; c < CASE_BOARD_COLUMNS; c += 1) if (heights[c] < heights[target]) target = c;
+        for (let c = 1; c < count; c += 1) if (heights[c] < heights[target]) target = c;
       }
-      heights[target] += caseCardHeightEstimate(item);
+      heights[target] += heightOf(item);
       columns[target].push(item);
     });
-    return columns
+    return columns;
+  }
+
+  function renderCaseBoardColumns(items) {
+    return distributeCaseCards(items, libraryColumnCount, caseCardHeightEstimate)
       .map(function(column) { return `<div class="library-column">${column.map(renderLibraryCard).join('')}</div>`; })
       .join('');
+  }
+
+  // 拖动时只移动已有卡片。保留图片节点、事件、选择状态及刚上传但尚未进入列表的占位卡。
+  function reflowCaseBoard(grid) {
+    const order = new Map(state.libraryItems.map((item, index) => [String(item.preview.id), index]));
+    const cards = Array.from(grid.querySelectorAll('.library-column > .library-card'));
+    if (!cards.length) return;
+    const rank = card => order.get(card.dataset.previewId) ?? -1;
+    cards.sort((a, b) => rank(a) - rank(b));
+    const columns = distributeCaseCards(cards, libraryColumnCount, card => {
+      const item = state.libraryItems[rank(card)];
+      return item ? caseCardHeightEstimate(item) : 1.33;
+    });
+    grid.replaceChildren(...columns.map(cardsInColumn => {
+      const column = document.createElement('div');
+      column.className = 'library-column';
+      column.append(...cardsInColumn);
+      return column;
+    }));
   }
 
   function renderLibraryGrid() {
@@ -10549,7 +10656,7 @@ if (name && usedTypes[name] && vocab.indexOf(name) < 0) vocab.push(name);
       if (target.index >= 0) state.libraryVisibleLimit = Math.max(state.libraryVisibleLimit, Math.ceil((target.index + 1) / LIBRARY_RENDER_STEP) * LIBRARY_RENDER_STEP);
     }
     var visibleItems = state.libraryItems.slice(0, state.libraryVisibleLimit);
-    // 全是案例项目卡时走四列分列布局（renderCaseBoardColumns）：案例封面高矮参差，
+    // 全是案例项目卡时走可调分列布局（renderCaseBoardColumns）：案例封面高矮参差，
     // 真网格行高被最高卡撑满、短封面下方留一大块空白；CSS 多列瀑布流又按列高平衡分配，
     // 数量不足一整行时末几张会漂到中间的列上。分列后按"最矮列优先"落卡，两者都能避免。
     // 只在超级库用：首页(home)那份板面被 [data-route="home"] 的 !important 瀑布流样式接管
